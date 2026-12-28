@@ -1,0 +1,241 @@
+"""Regression tests: input from real-world sites that used to break the rules or the run."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from conftest import Site, book
+from scrapekit.cache import DiskCache
+from scrapekit.cli import main
+from scrapekit.engine import CrawlResult, crawl
+from scrapekit.errors import RecipeError
+from scrapekit.recipe import Recipe, load_recipe
+
+MakeRecipe = Callable[..., Recipe]
+LINK = {"selector": "article.book", "fields": {"url": {"selector": "a", "attr": "href", "absolute": True}}}
+
+
+def run(recipe: Recipe, **kwargs: Any) -> CrawlResult:
+    return asyncio.run(crawl(recipe, **kwargs))
+
+
+def outcomes(result: CrawlResult) -> list[str]:
+    return [page.outcome for page in result.pages]
+
+
+# -- robots.txt must be applied to the URL that is really requested ----------
+
+
+@pytest.mark.parametrize("path", ["/books/../private/staff-picks.html", "/books/%2e%2E/private/staff-picks.html",
+                                  "/%70rivate/staff-picks.html"])
+def test_other_spellings_of_a_disallowed_path_are_blocked(site: Site, make_recipe: MakeRecipe, path: str) -> None:
+    result = run(make_recipe([site.url(path)]))
+    assert outcomes(result) == ["blocked"]
+    assert site.paths() == []
+
+
+def test_next_link_with_dot_segments_cannot_reach_a_disallowed_page(site: Site, make_recipe: MakeRecipe) -> None:
+    start = site.page("/a", book("One") + f'<a class="next" href="{site.url("/x/../private/staff-picks.html")}">n</a>')
+    result = run(make_recipe([start]))
+    assert outcomes(result) == ["ok", "blocked"]
+    assert site.paths() == ["/a"]
+
+
+def test_robots_file_with_a_byte_order_mark_is_obeyed(site: Site, make_recipe: MakeRecipe) -> None:
+    site.robots_override = (200, "\ufeffUser-agent: *\nDisallow: /private/\n")
+    assert outcomes(run(make_recipe([site.url("/private/staff-picks.html")]))) == ["blocked"]
+
+
+def test_allow_all_before_a_disallow_does_not_hide_it(site: Site, make_recipe: MakeRecipe) -> None:
+    site.robots_override = (200, "User-agent: *\n\nAllow: /\nDisallow: /private/\n")
+    assert outcomes(run(make_recipe([site.url("/private/staff-picks.html")]))) == ["blocked"]
+
+
+def test_robots_redirects_are_rate_limited_and_bounded(site: Site, make_recipe: MakeRecipe) -> None:
+    site.redirect("/robots.txt", "/r1")
+    site.redirect("/r1", "/r2")
+    site.page("/r2", "User-agent: *\nDisallow: /private/\n", "text/plain")
+    result = run(make_recipe([site.url("/private/staff-picks.html")], request={"rate_limit": 5}))
+    assert outcomes(result) == ["blocked"]
+    times = [hit.time for hit in site.hits]
+    assert min(later - earlier for earlier, later in zip(times, times[1:])) >= 0.1
+
+    site.hits.clear()
+    site.redirect("/r1", "/robots.txt")
+    result = run(make_recipe([site.url("/index.html")]))
+    assert outcomes(result) == ["blocked"]  # unreadable rules mean "stay away"
+    assert len(site.hits) == 6
+
+
+# -- rate limiting -----------------------------------------------------------
+
+
+def test_a_slow_response_is_not_followed_by_a_burst(site: Site, make_recipe: MakeRecipe) -> None:
+    def slow() -> tuple[int, dict[str, str], str]:
+        time.sleep(0.6)
+        return 200, {"Content-Type": "text/html"}, book("Slow")
+
+    site.routes["/slow"] = slow
+    starts = [site.url("/slow"), *(site.page(f"/p{n}", book(str(n))) for n in range(4))]
+    run(make_recipe(starts, request={"rate_limit": 5, "concurrency": 1}, pagination={"next": None}))
+    times = [hit.time for hit in site.hits]
+    gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+    assert len(gaps) == 5 and min(gaps) >= 0.1, gaps
+
+
+def test_retry_after_holds_back_other_requests_to_the_host(site: Site, make_recipe: MakeRecipe) -> None:
+    def throttled() -> tuple[int, dict[str, str], str]:
+        if site.count("/busy") == 1:
+            return 429, {"Retry-After": "1"}, ""
+        return 200, {"Content-Type": "text/html"}, book("Busy")
+
+    site.routes["/busy"] = throttled
+    others = [site.page(f"/p{n}", book(str(n))) for n in range(3)]
+    result = run(make_recipe([site.url("/busy"), *others], request={"rate_limit": 20, "concurrency": 1},
+                             pagination={"next": None}))
+    assert result.ok and len(result.items) == 4
+    refused = next(hit.time for hit in site.hits if hit.path == "/busy")
+    assert min(hit.time for hit in site.hits if hit.time > refused) - refused >= 0.95
+
+
+# -- one bad page or link must not end the crawl -----------------------------
+
+
+def test_corrupt_compression_is_a_page_error(site: Site, make_recipe: MakeRecipe) -> None:
+    bad = site.page("/gz", b"this is not gzip", **{"Content-Encoding": "gzip"})
+    result = run(make_recipe([bad, site.url("/page-3.html")]))
+    assert outcomes(result) == ["error", "ok"]
+    assert "DecodingError" in result.errors[0].detail
+    assert len(result.items) == 3
+
+
+def test_malformed_links_and_redirects_do_not_crash(site: Site, make_recipe: MakeRecipe) -> None:
+    next_link = site.page("/next", book("One") + '<a class="next" href="http://[broken/">next</a>')
+    field = site.page("/field", book("Two", "http://[broken"))
+    redirect = site.redirect("/redirect", "http://[broken/")
+    assert outcomes(run(make_recipe([next_link]))) == ["ok"]
+    assert run(make_recipe([field], items=LINK)).items == [{"url": None}]
+    result = run(make_recipe([redirect]))
+    assert "redirect to unsupported URL" in result.errors[0].detail
+
+
+def test_unusable_cache_directory_does_not_lose_the_crawl(site: Site, make_recipe: MakeRecipe, tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    result = run(make_recipe([site.url("/page-3.html")], cache={"dir": str(tmp_path / "file")}))
+    assert result.ok and len(result.items) == 3
+
+
+def test_cache_entry_with_a_body_of_the_wrong_type_is_ignored(tmp_path: Path) -> None:
+    cache = DiskCache(tmp_path)
+    path = cache.put("http://a.test/", 200, "body")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**record, "text": 5}), encoding="utf-8")
+    assert cache.get("http://a.test/") is None
+
+
+# -- wrong data --------------------------------------------------------------
+
+
+def test_the_same_page_is_not_extracted_twice(site: Site, make_recipe: MakeRecipe) -> None:
+    page = site.url("/page-3.html")
+    assert len(run(make_recipe([page, f"{page}#books"])).items) == 3
+    result = run(make_recipe([page, site.url("/moved.html")]))  # /moved.html redirects to page 3
+    assert len(result.items) == 3
+    assert outcomes(result) == ["ok", "skipped"]
+
+
+@pytest.mark.parametrize(
+    ("content_type", "head"),
+    [("text/html", '<meta charset="windows-1252">'), ("text/html; charset=iso-8859-1", ""),
+     ("text/html; charset=no-such-charset", '<meta charset="utf-8">')],
+)
+def test_page_encoding(site: Site, make_recipe: MakeRecipe, content_type: str, head: str) -> None:
+    encoding = "utf-8" if "utf-8" in head else "cp1252"
+    page = site.page("/enc", (head + book("Caf\u00e9 \u201cNoir\u201d")).encode(encoding), content_type)
+    assert run(make_recipe([page])).items[0]["title"] == "Caf\u00e9 \u201cNoir\u201d"
+
+
+def test_base_href_is_used_for_relative_links(site: Site, make_recipe: MakeRecipe) -> None:
+    page = site.page("/shop/list", '<base href="/other/">' + book("One", "b.html") +
+                     '<a class="next" href="two">next</a>')
+    site.page("/other/two", book("Two", "c.html"))
+    result = run(make_recipe([page], items=LINK))
+    assert [item["url"] for item in result.items] == [site.url("/other/b.html"), site.url("/other/c.html")]
+
+
+def test_infinite_numbers_are_not_values(site: Site, make_recipe: MakeRecipe) -> None:
+    page = site.page("/inf", book("Infinity") + book("nan") + book("2.5"))
+    items = {"selector": "article.book", "fields": {"value": {"selector": "a", "type": "float"}}}
+    assert [item["value"] for item in run(make_recipe([page], items=items)).items] == [None, None, 2.5]
+
+
+# -- recipes and the command line --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"user_agent": "b\u00f6t/1.0"}, "'user_agent' must be one line of ASCII"),
+        ({"user_agent": "bot/1.0\nX-Other: 1"}, "'user_agent' must be one line of ASCII"),
+        ({"start_urls": ["http://127.0.0.1:99999/"]}, "is not an absolute http"),
+        ({"items": {"fields": {"source_url": "a"}}, "output": {"include_source": True}}, "the name is taken"),
+    ],
+)
+def test_recipes_that_could_not_work_are_rejected(make_recipe: MakeRecipe, overrides: dict[str, Any],
+                                                  message: str) -> None:
+    arguments = {"start_urls": ["http://127.0.0.1/"], **overrides}
+    with pytest.raises(RecipeError, match=message):
+        make_recipe(arguments.pop("start_urls"), **arguments)
+
+
+def test_recipe_in_another_encoding_is_a_recipe_error(tmp_path: Path) -> None:
+    path = tmp_path / "latin1.yml"
+    path.write_bytes("name: caf\u00e9\n".encode("latin-1"))
+    with pytest.raises(RecipeError, match="not valid UTF-8"):
+        load_recipe(path)
+
+
+def _minimal_recipe(path: Path, url: str) -> Path:
+    path.write_text(f'start_urls: ["{url}"]\nrequest: {{rate_limit: 100, retries: 0}}\n'
+                    "items: {selector: article.book, fields: {title: h2 a}}\n", encoding="utf-8")
+    return path
+
+
+def test_unwritable_output_is_reported_before_the_crawl(site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.chdir(tmp_path)
+    recipe = _minimal_recipe(tmp_path / "r.yml", site.url("/index.html"))
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    for target in ("file/items.csv", "."):
+        assert main(["run", str(recipe), "-o", target]) == 2
+        assert "error: cannot write" in capsys.readouterr().err
+    assert site.hits == []
+
+
+def test_serve_rejects_an_impossible_port(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["serve", str(tmp_path), "--port", "99999"]) == 2
+    assert "error: cannot serve" in capsys.readouterr().err
+
+
+def test_output_that_the_console_cannot_encode_does_not_crash(tmp_path: Path) -> None:
+    recipe = _minimal_recipe(tmp_path / "r.yml", "http://127.0.0.1/\u65e5\u672c")
+    done = subprocess.run([sys.executable, "-m", "scrapekit", "check", str(recipe)], capture_output=True, timeout=30,
+                          env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+    assert done.returncode == 0, done.stderr
+    assert b"http://127.0.0.1/\\u65e5\\u672c" in done.stdout
+
+
+def test_unreachable_robots_is_not_reported_as_a_rule(site: Site, make_recipe: MakeRecipe) -> None:
+    site.robots_override = (500, "oops")
+    result = run(make_recipe([site.url("/index.html")]))
+    assert result.pages[0].detail == "host disallowed, robots.txt HTTP 500"

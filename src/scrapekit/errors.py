@@ -35,8 +35,14 @@ class FetchError(ScrapekitError):
 
 
 class RobotsDisallowed(ScrapekitError):
-    """The site's robots.txt does not allow fetching this URL."""
+    """The site's robots.txt does not allow fetching this URL, or could not be read."""
 
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, reason: str = "disallowed by robots.txt") -> None:
         self.url = url
-        super().__init__(f"{url}: disallowed by robots.txt")
+        self.reason = reason
+        super().__init__(f"{url}: {reason}")
+
+    @property
+    def label(self) -> str:
+        """Short form for progress output."""
+        return "robots.txt" if self.reason == "disallowed by robots.txt" else self.reason

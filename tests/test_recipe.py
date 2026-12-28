@@ -179,7 +179,14 @@ def test_load_recipe_reports_missing_files_and_bad_yaml(tmp_path: Path) -> None:
         load_recipe(bad)
 
 
-@pytest.mark.parametrize("name", ["books.yml", "catalogue_jsonl.yml"])
+def test_recipe_shown_in_the_readme_is_valid() -> None:
+    readme = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
+    recipe = parse(readme.split("```yaml\n", 1)[1].split("```", 1)[0])
+    assert recipe.user_agent == "my-bot/1.0 (contact: me@example.org)"
+    assert recipe.detail is not None and recipe.request.max_bytes == 10485760
+
+
+@pytest.mark.parametrize("name", ["books.yml", "books_detail.yml", "catalogue_jsonl.yml"])
 def test_bundled_recipes_are_valid_and_point_at_loopback(name: str) -> None:
     recipe = load_recipe(EXAMPLES / name)
     assert recipe.name == Path(name).stem

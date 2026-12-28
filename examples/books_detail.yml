@@ -1,0 +1,50 @@
+# Follow the link of every book into its detail page and merge the fields.
+#
+#   scrapekit serve examples/site          (in another terminal)
+#   scrapekit check examples/books_detail.yml --probe
+#   scrapekit run examples/books_detail.yml --report out/books_detail.report.json
+#
+# Every detail page is one more request, so a run takes as long as the rate
+# limit says: 3 listing pages + 11 detail pages + robots.txt here.
+
+name: books_detail
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+start_urls:
+  - ${base_url}/index.html
+
+user_agent: scrapekit-example/0.1 (local fixture demo)
+
+request:
+  rate_limit: 4
+  concurrency: 2
+
+items:
+  selector: article.book
+  fields:
+    sku:
+      attr: data-sku
+    title: h2 a
+    price:
+      selector: .price
+      regex: '(\d+\.\d{2})'
+      type: float
+      required: true               # a dropped item does not cost a detail request
+
+detail:
+  link: h2 a                       # inside the item; leave out if the item element is the link
+  selector: article.book-detail    # read only this part of the detail page
+  fields:                          # names must differ from the ones under items.fields
+    detail_sku:
+      attr: data-sku
+    blurb: .blurb
+
+pagination:
+  next: a.next
+  max_pages: 10
+
+output:
+  format: csv
+  path: out/books_detail.csv

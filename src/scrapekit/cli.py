@@ -4,21 +4,23 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import logging
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any
 
 from scrapekit import __version__
 from scrapekit.cache import DiskCache
+from scrapekit.detail import DetailFollower
 from scrapekit.devserver import base_url, make_server
 from scrapekit.engine import run_recipe
 from scrapekit.errors import FetchError, RobotsDisallowed, ScrapekitError
-from scrapekit.extract import extract_items, find_next_url, parse_html
+from scrapekit.extract import extract_rows, find_next_url, parse_html
 from scrapekit.fetcher import Fetcher
-from scrapekit.recipe import OUTPUT_FORMATS, Recipe, load_recipe
+from scrapekit.recipe import OUTPUT_FORMATS, FieldSpec, Recipe, load_recipe
+from scrapekit.urls import normalize_url
 
 EXIT_OK = 0
 EXIT_PAGE_ERRORS = 1
@@ -37,8 +39,8 @@ def parse_vars(pairs: Sequence[str] | None) -> dict[str, str]:
     return variables
 
 
-def _describe_field(spec: Any) -> str:
-    parts = [spec.selector or "(item element)"]
+def _describe_field(spec: FieldSpec, element: str) -> str:
+    parts = [spec.selector or element]
     if spec.attr:
         parts.append(f"@{spec.attr}")
     extras = [spec.type] if spec.type != "str" else []
@@ -46,6 +48,12 @@ def _describe_field(spec: Any) -> str:
     if spec.regex:
         extras.append("regex")
     return " ".join(parts) + (f"  ({', '.join(extras)})" if extras else "")
+
+
+def _print_fields(specs: Sequence[FieldSpec], element: str) -> None:
+    width = max(len(spec.name) for spec in specs)
+    for spec in specs:
+        print(f"    {spec.name:<{width}}  {_describe_field(spec, element)}")
 
 
 def _print_recipe(recipe: Recipe, path: str) -> None:
@@ -62,40 +70,66 @@ def _print_recipe(recipe: Recipe, path: str) -> None:
         print(f"  cache:       {cache.dir} ({ttl})")
     else:
         print("  cache:       disabled")
+    if request.max_bytes is not None:
+        print(f"  size limit:  {request.max_bytes} bytes per page")
     print(f"  items:       {recipe.item_selector}")
-    width = max(len(spec.name) for spec in recipe.fields)
-    for spec in recipe.fields:
-        print(f"    {spec.name:<{width}}  {_describe_field(spec)}")
-    if recipe.pagination.next:
-        print(f"  pagination:  follow '{recipe.pagination.next}', at most {recipe.pagination.max_pages} page(s) per start URL")
+    _print_fields(recipe.fields, "(item element)")
+    if recipe.detail:
+        detail = recipe.detail
+        print(f"  detail:      follow {detail.link or '(item element)'} @{detail.attr}, "
+              f"read {detail.selector or 'the whole page'}")
+        _print_fields(detail.fields, "(detail element)")
+    pagination = recipe.pagination
+    if pagination.next:
+        print(f"  pagination:  follow '{pagination.next}', at most {pagination.max_pages} page(s) per start URL")
+    elif pagination.template:
+        end = f"to {pagination.stop}" if pagination.stop is not None else "until a page has no items"
+        step = f" in steps of {pagination.step}" if pagination.step != 1 else ""
+        print(f"  pagination:  '{pagination.template}' from {pagination.start} {end}{step}, "
+              f"at most {pagination.max_pages} page(s) per start URL")
+        print(f"    first page: {pagination.template_url(recipe.start_urls[0], 0)}")
     else:
         print("  pagination:  none")
     print(f"  output:      {recipe.output.path} ({recipe.output.format})")
 
 
 async def _probe(recipe: Recipe) -> int:
-    """Fetch the first start URL once and report what the selectors match."""
-    url = recipe.start_urls[0]
+    """Fetch the first page (and the first item's detail page) and report what the selectors match."""
+    pagination = recipe.pagination
+    url = pagination.template_url(recipe.start_urls[0], 0) or normalize_url(recipe.start_urls[0])
     cache = DiskCache(recipe.cache.dir, ttl=recipe.cache.ttl) if recipe.cache.enabled else None
     async with Fetcher(user_agent=recipe.user_agent, request=recipe.request, cache=cache,
                        allowed_hosts=recipe.allowed_hosts) as fetcher:
         try:
             page = await fetcher.fetch(url)
-        except RobotsDisallowed:
-            print(f"  probe:       {url} is disallowed by robots.txt")
+        except RobotsDisallowed as exc:
+            print(f"  probe:       {url} is {exc.reason}")
             return EXIT_PAGE_ERRORS
         except FetchError as exc:
             print(f"  probe:       {url} failed: {exc.reason}")
             return EXIT_PAGE_ERRORS
-    soup = parse_html(page.text)
-    items, dropped = extract_items(soup, recipe, page.url)
-    source = "cache" if page.from_cache else f"HTTP {page.status}"
-    print(f"  probe:       {page.url} [{source}]: {len(items)} item(s) matched, {dropped} dropped")
-    if items:
-        print(f"    first item: {json.dumps(items[0], ensure_ascii=False)}")
-    if recipe.pagination.next:
-        print(f"    next page:  {find_next_url(soup, recipe.pagination.next, page.url) or 'not found'}")
-    return EXIT_OK if items else EXIT_PAGE_ERRORS
+        soup = parse_html(page.text)
+        rows, dropped = extract_rows(soup, recipe, page.url)
+        source = "cache" if page.from_cache else f"HTTP {page.status}"
+        print(f"  probe:       {page.url} [{source}]: {len(rows)} item(s) matched, {dropped} dropped")
+        if rows:
+            item = rows[0].item
+            if recipe.detail:
+                batch = await DetailFollower(fetcher, recipe, recipe.detail, lambda line: None).complete(
+                    rows[:1], page.url)
+                for detail_page in batch.pages:
+                    print(f"    detail:     {detail_page.url} [{detail_page.outcome}]")
+                for problem in batch.problems:
+                    print(f"    no detail fields: {problem.reason}")
+                if batch.dropped:
+                    print("    dropped: a required detail field has no value")
+                item = batch.items[0] if batch.items else item
+            print(f"    first item: {json.dumps(item, ensure_ascii=False)}")
+        if pagination.next or pagination.template:
+            following = (pagination.template_url(recipe.start_urls[0], 1) if pagination.template
+                         else find_next_url(soup, pagination.next, page.url))
+            print(f"    next page:  {following or 'not found'}")
+    return EXIT_OK if rows else EXIT_PAGE_ERRORS
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -127,15 +161,24 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(f"Recipe: {recipe.name} ({count} start URL{'s' if count != 1 else ''}, "
           f"{recipe.request.rate_limit:g} request(s)/s per host)")
     result = run_recipe(recipe, use_cache=not args.no_cache, refresh=args.refresh,
-                        report=None if args.quiet else print)
+                        report=None if args.quiet else print, report_path=args.report)
 
     stats = result.stats
-    print(f"Done: {len(result.items)} item(s) from {len(result.fetched)} page(s) in {result.duration:.2f}s")
+    listing = [page for page in result.pages if page.outcome == "ok" and page.kind == "page"]
+    print(f"Done: {len(result.items)} item(s) from {len(listing)} page(s) in {result.duration:.2f}s")
+    if recipe.detail:
+        print(f"  detail pages: {len(result.fetched) - len(listing)}, "
+              f"items kept without detail fields: {len(result.detail_problems)}")
     print(f"  requests: {stats.requests} page + {stats.robots_requests} robots.txt, cache hits: {stats.cache_hits}, "
           f"retries: {stats.retries}")
     print(f"  blocked by robots.txt: {len(result.blocked)}, errors: {len(result.errors)}, "
           f"items dropped (missing required field): {result.dropped}")
-    print(f"Wrote {result.output_path} ({recipe.output.format})")
+    if result.output_path is None:
+        print(f"No page was fetched, so {recipe.output.path} was not written")
+    else:
+        print(f"Wrote {result.output_path} ({recipe.output.format})")
+    if args.report:
+        print(f"Wrote {args.report} (run report)")
     return EXIT_OK if result.ok else EXIT_PAGE_ERRORS
 
 
@@ -143,7 +186,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     """Serve a directory on 127.0.0.1 until interrupted (for the bundled example site)."""
     try:
         server = make_server(args.directory, args.port)
-    except OSError as exc:
+    except (OSError, OverflowError) as exc:  # OverflowError: the port is not in 0-65535
         raise ScrapekitError(f"cannot serve {args.directory} on port {args.port}: {exc}") from exc
     print(f"Serving {args.directory} at {base_url(server)} (loopback only); press Ctrl+C to stop.", flush=True)
     try:
@@ -167,7 +210,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = commands.add_parser("check", parents=[common], help="validate a recipe without crawling")
     check.add_argument("--probe", action="store_true",
-                       help="also fetch the first start URL and show what the selectors match")
+                       help="also fetch the first page (and one detail page) and show what the selectors match")
     check.set_defaults(handler=cmd_check)
 
     run = commands.add_parser("run", parents=[common], help="run a recipe and write the output file")
@@ -176,6 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-pages", type=int, metavar="N", help="override pagination.max_pages")
     run.add_argument("--no-cache", action="store_true", help="neither read nor write the response cache")
     run.add_argument("--refresh", action="store_true", help="ignore cached responses but store fresh ones")
+    run.add_argument("--report", metavar="PATH", help="also write a JSON report about every URL of the run")
     run.add_argument("-q", "--quiet", action="store_true", help="do not print one line per page")
     run.set_defaults(handler=cmd_run)
 
@@ -189,6 +233,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the ``scrapekit`` console script. Returns the exit code."""
     args = build_parser().parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # a title the console cannot show must not end the run
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(name)s: %(message)s",

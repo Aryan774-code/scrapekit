@@ -9,9 +9,10 @@ Typical library use::
     print(len(result.items), "items written to", result.output_path)
 """
 
-from scrapekit.engine import CrawlResult, crawl, run_recipe
+from scrapekit.engine import crawl, run_recipe
 from scrapekit.errors import FetchError, RecipeError, RobotsDisallowed, ScrapekitError
 from scrapekit.recipe import Recipe, load_recipe, parse_recipe
+from scrapekit.results import CrawlResult
 
 __version__ = "0.1.0"
 

@@ -1,8 +1,11 @@
 """robots.txt handling.
 
 Rules are fetched once per origin (scheme + host + port) and kept in memory
-for the duration of a crawl. Parsing is delegated to the standard library's
-:mod:`urllib.robotparser`.
+for the duration of a crawl. They are interpreted as RFC 9309 describes: the
+longest matching rule wins, ``*`` and a final ``$`` are wildcards, and blank
+lines mean nothing. :mod:`urllib.robotparser` is not used because its answers
+depend on the Python version: in older releases the first matching rule wins,
+so ``Allow: /`` followed by ``Disallow: /private/`` allowed everything.
 
 When robots.txt cannot be read, the outcome depends on why:
 
@@ -20,15 +23,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import re
+import string
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from urllib.parse import urlsplit
-from urllib.robotparser import RobotFileParser
+from dataclasses import dataclass, field
+from urllib.parse import quote, urlsplit
 
 logger = logging.getLogger(__name__)
 
 #: Fetches a robots.txt URL and returns ``(status, body)``; may raise on network errors.
 RobotsFetcher = Callable[[str], Awaitable[tuple[int, str]]]
+
+_ESCAPE = re.compile("%([0-9A-Fa-f]{2})")
+_UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
+_KEPT_AS_IS = "%/?#[]@!$&'()*+,;=:~"
 
 
 def origin_of(url: str) -> str:
@@ -37,37 +46,108 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}".lower()
 
 
+def _canonical(path: str) -> str:
+    """Make differently escaped spellings of the same path comparable."""
+    def unescape(match: re.Match[str]) -> str:
+        character = chr(int(match.group(1), 16))
+        return character if character in _UNRESERVED else match.group(0).upper()
+
+    return quote(_ESCAPE.sub(unescape, path), safe=_KEPT_AS_IS)
+
+
+def _matches(pattern: str, path: str) -> bool:
+    """Match a rule against a path. ``*`` is any text, a final ``$`` is the end of the path."""
+    anchored = pattern.endswith("$")
+    first, *rest = pattern.removesuffix("$").split("*")
+    if not path.startswith(first):
+        return False
+    position = len(first)
+    if not rest:
+        return not anchored or position == len(path)
+    for part in rest[:-1]:
+        found = path.find(part, position)
+        if found < 0:
+            return False
+        position = found + len(part)
+    if anchored:
+        return path.endswith(rest[-1]) and len(path) - len(rest[-1]) >= position
+    return path.find(rest[-1], position) >= 0
+
+
+@dataclass
+class RuleGroup:
+    """The rules that robots.txt gives for one user agent."""
+
+    rules: list[tuple[str, bool]] = field(default_factory=list)  # (path pattern, allowed)
+    delay: float | None = None
+
+    def allows(self, path: str) -> bool:
+        """The longest matching rule decides; ``Allow`` wins a tie; no match means allowed."""
+        matching = [(len(pattern), allowed) for pattern, allowed in self.rules if _matches(pattern, path)]
+        return max(matching)[1] if matching else True
+
+
 @dataclass
 class RobotsRules:
     """The decision basis for one origin."""
 
-    parser: RobotFileParser | None = None
+    groups: dict[str, RuleGroup] = field(default_factory=dict)  # by lower-cased user-agent token
     allow_all: bool = False
     disallow_all: bool = False
     note: str = ""
+
+    def _group(self, user_agent: str) -> RuleGroup:
+        product = user_agent.split("/")[0].lower()
+        named = [agent for agent in self.groups if agent != "*" and agent in product]
+        return self.groups.get(max(named, key=len) if named else "*") or RuleGroup()
 
     def can_fetch(self, user_agent: str, url: str) -> bool:
         """Return True when ``user_agent`` may fetch ``url``."""
         if self.disallow_all:
             return False
-        if self.allow_all or self.parser is None:
+        if self.allow_all:
             return True
-        return self.parser.can_fetch(user_agent, url)
+        parts = urlsplit(url)
+        path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        return self._group(user_agent).allows(_canonical(path))
 
     def crawl_delay(self, user_agent: str) -> float | None:
         """Return the Crawl-delay for ``user_agent`` in seconds, if one is set."""
-        if self.parser is None:
-            return None
-        delay = self.parser.crawl_delay(user_agent)
-        return float(delay) if delay is not None else None
+        return self._group(user_agent).delay
 
 
 def parse_rules(text: str) -> RobotsRules:
     """Build rules from the body of a robots.txt file."""
-    parser = RobotFileParser()
-    parser.parse(text.splitlines())
-    parser.modified()  # mark as loaded; an unloaded parser denies everything
-    return RobotsRules(parser=parser, note="parsed")
+    rules = RobotsRules(note="parsed")
+    current: list[RuleGroup] = []
+    naming_agents = False  # consecutive User-agent lines share the rules that follow
+    for line in text.removeprefix("\ufeff").splitlines():
+        key, separator, value = line.split("#", 1)[0].partition(":")
+        key, value = key.strip().lower(), value.strip()
+        if not separator:
+            continue
+        if key == "user-agent":
+            if not naming_agents:
+                current = []
+            naming_agents = True
+            agent = value.split("/")[0].strip().lower()
+            if agent:
+                current.append(rules.groups.setdefault(agent, RuleGroup()))
+        elif key in ("allow", "disallow"):
+            naming_agents = False
+            if value:  # an empty Disallow forbids nothing
+                for group in current:
+                    group.rules.append((_canonical(value), key == "allow"))
+        elif key == "crawl-delay":
+            naming_agents = False
+            try:
+                delay = float(value)
+            except ValueError:
+                continue
+            if math.isfinite(delay) and delay >= 0:
+                for group in current:
+                    group.delay = max(delay, group.delay or 0.0)
+    return rules
 
 
 class RobotsPolicy:
@@ -96,7 +176,7 @@ class RobotsPolicy:
             status, text = await self._fetch(robots_url)
         except Exception as exc:  # network trouble: we cannot know the rules
             logger.warning("could not fetch %s (%s); treating the host as disallowed", robots_url, exc)
-            return RobotsRules(disallow_all=True, note=f"unreachable: {exc}")
+            return RobotsRules(disallow_all=True, note=f"unreachable: {str(exc) or type(exc).__name__}")
         if 200 <= status < 300:
             return parse_rules(text)
         if status in (401, 403):

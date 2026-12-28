@@ -57,9 +57,9 @@ class DiskCache:
                 content_type=record.get("content_type", ""),
                 fetched_at=float(record["fetched_at"]),
             )
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
             return None
-        if cached.url != url:  # hash collision or a tampered file: do not trust it
+        if cached.url != url or not isinstance(cached.text, str):  # hash collision or a tampered file: do not trust it
             return None
         if self.ttl is not None and self._clock() - cached.fetched_at > self.ttl:
             return None

@@ -24,6 +24,16 @@ EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 SITE_DIR = EXAMPLES / "site"
 
 
+#: ``(status, headers, body)``, or a function that returns it for each request.
+Reply = tuple[int, dict[str, str], str | bytes]
+Route = Reply | Callable[[], Reply]
+
+
+def book(title: str, href: str = "#") -> str:
+    """HTML of one listing item, as ``examples/site`` writes it."""
+    return f'<article class="book"><h2><a href="{href}">{title}</a></h2><p class="price">$ 1.00</p></article>'
+
+
 @dataclass
 class Hit:
     """One request received by the fixture server."""
@@ -31,6 +41,7 @@ class Hit:
     path: str
     time: float
     user_agent: str
+    target: str = ""  # path plus query string, exactly as requested
 
 
 @dataclass
@@ -41,10 +52,21 @@ class Site:
     hits: list[Hit] = field(default_factory=list)
     robots_override: tuple[int, str] | None = None  # (status, body) served for /robots.txt
     flaky_failures: int = 2  # how many times /flaky.html answers 503 first
+    routes: dict[str, Route] = field(default_factory=dict)  # extra replies by path (or path?query)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def url(self, path: str) -> str:
         return f"{self.base_url}{path}"
+
+    def page(self, path: str, body: str | bytes, content_type: str = "text/html; charset=utf-8",
+             **headers: str) -> str:
+        """Add a page and return its URL."""
+        self.routes[path] = (200, {"Content-Type": content_type, **headers}, body)
+        return self.url(path)
+
+    def redirect(self, path: str, location: str) -> str:
+        self.routes[path] = (302, {"Location": location}, "")
+        return self.url(path)
 
     def paths(self, *, include_robots: bool = False) -> list[str]:
         """Requested paths in arrival order."""
@@ -72,8 +94,19 @@ def _handler_for(site: Site) -> type[QuietHandler]:
         def do_GET(self) -> None:  # noqa: N802 - name set by the base class
             path = self.path.split("?", 1)[0]
             with site.lock:
-                site.hits.append(Hit(path, time.monotonic(), self.headers.get("User-Agent", "")))
+                site.hits.append(Hit(path, time.monotonic(), self.headers.get("User-Agent", ""), self.path))
                 seen = site.count(path)
+
+            route = site.routes.get(self.path) or site.routes.get(path)
+            if route is not None:
+                status, headers, body = route() if callable(route) else route
+                payload = body.encode("utf-8") if isinstance(body, str) else body
+                self.send_response(status)
+                for name, value in {"Content-Length": str(len(payload)), **headers}.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(payload)
+                return None
 
             if path == "/robots.txt" and site.robots_override is not None:
                 status, body = site.robots_override

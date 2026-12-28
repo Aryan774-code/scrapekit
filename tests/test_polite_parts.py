@@ -6,6 +6,8 @@ Nothing here opens a socket; clocks, sleeps and robots.txt fetches are faked.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 
 import pytest
@@ -124,6 +126,27 @@ def test_slow_down_can_only_widen_the_interval() -> None:
         HostRateLimiter(0)
 
 
+def test_turn_spaces_the_actual_starts_and_honours_a_pause() -> None:
+    fake = FakeTime(0.0)
+    limiter = HostRateLimiter(1, clock=fake.clock, sleep=fake.sleep)
+    starts: list[tuple[str, float]] = []
+
+    async def request(name: str, seconds: float = 0.0, pause: float = 0.0) -> None:
+        async with limiter.turn("a.test", gate):
+            starts.append((name, fake.now))
+            fake.now += seconds
+            if pause:
+                limiter.pause("a.test", pause)
+
+    async def scenario() -> None:
+        await asyncio.gather(request("slow", seconds=10), request("b"), request("c", pause=30), request("d"))
+
+    gate = asyncio.Semaphore(1)
+    asyncio.run(scenario())
+    assert starts == [("slow", 0.0), ("b", 10.0), ("c", 11.0), ("d", 41.0)]
+    assert not gate.locked()
+
+
 # -- robots.txt --------------------------------------------------------------
 
 ROBOTS = """
@@ -194,6 +217,41 @@ def test_empty_robots_allows_everything() -> None:
     assert asyncio.run(policy.crawl_delay("http://a.test/anything")) is None
 
 
+def test_the_longest_matching_rule_wins() -> None:
+    rules = parse_rules("User-agent: *\nDisallow: /shop\nAllow: /shop/open\nDisallow: /same\nAllow: /same\n")
+    allowed = {path: rules.can_fetch("bot", f"http://a.test{path}") for path in ("/shop/x", "/shop/open/x", "/same", "/")}
+    assert allowed == {"/shop/x": False, "/shop/open/x": True, "/same": True, "/": True}
+
+
+@pytest.mark.parametrize(
+    ("rule", "blocked", "allowed"),
+    [
+        ("/*.pdf$", "/a/b.pdf", "/a/b.pdf?x=1"),
+        ("/*?sort=", "/list?a=1?sort=x", "/list?a=1"),
+        ("/a*b*c", "/a-b-c-d", "/a-c-b"),
+        ("/exact$", "/exact", "/exact/more"),
+        ("*", "/anything", None),
+        ("/a%7eb", "/a~b/c", "/a"),
+        ("/caf\u00e9", "/caf%C3%A9", "/cafe"),
+        ("/a%2Fb", "/a%2fb", "/a/b"),
+    ],
+)
+def test_robots_patterns(rule: str, blocked: str, allowed: str | None) -> None:
+    rules = parse_rules(f"User-agent: *\nDisallow: {rule}  # comment\n")
+    assert not rules.can_fetch("bot/1.0", f"http://a.test{blocked}")
+    assert allowed is None or rules.can_fetch("bot/1.0", f"http://a.test{allowed}")
+
+
+def test_robots_groups() -> None:
+    rules = parse_rules("Disallow: /ignored\nUser-agent: news\nUser-agent: NewsBot/2\n\nDisallow: /a\nCrawl-delay: 0.5\n"
+                        "User-agent: *\nDisallow: /b\nCrawl-delay: soon\nUser-agent: newsbot\nDisallow: /c\n")
+    assert [rules.can_fetch("newsbot/1.0", f"http://a.test/{name}") for name in "abc"] == [False, True, False]
+    assert [rules.can_fetch("other/1.0", f"http://a.test/{name}") for name in "abc"] == [True, False, True]
+    assert rules.can_fetch("other/1.0", "http://a.test/ignored")
+    assert rules.crawl_delay("newsbot/1.0") == 0.5
+    assert rules.crawl_delay("other/1.0") is None
+
+
 # -- backoff -----------------------------------------------------------------
 
 
@@ -202,5 +260,12 @@ def test_retry_delay_doubles_and_honours_retry_after() -> None:
     assert retry_delay(0.5, 1, "3") == 3.0  # the server asked for a longer pause
     assert retry_delay(8, 1, "3") == 8  # ... but never shorter than our own backoff
     assert retry_delay(0.5, 1, "86400") == MAX_RETRY_AFTER  # capped
-    assert retry_delay(0.5, 2, "Wed, 21 Oct 2026 07:28:00 GMT") == 1.0  # HTTP-date form is ignored
+    assert retry_delay(0.5, 2, "not a date") == 1.0
     assert retry_delay(0, 3) == 0
+
+
+def test_retry_after_as_an_http_date() -> None:
+    soon = format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)
+    assert 25 < retry_delay(0.5, 1, soon) <= 30
+    assert retry_delay(0.5, 2, "Wed, 21 Oct 2015 07:28:00 GMT") == 1.0  # already over
+    assert retry_delay(0.5, 1, "Fri, 31 Dec 9999 23:59:59 GMT") == MAX_RETRY_AFTER

@@ -11,12 +11,13 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin
 
 import soupsieve
 import yaml
 
 from scrapekit.errors import RecipeError
+from scrapekit.urls import host_of, normalize_url
 
 FIELD_TYPES = ("str", "int", "float")
 OUTPUT_FORMATS = ("csv", "jsonl")
@@ -26,13 +27,14 @@ _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _RECIPE_KEYS = {"name", "description", "vars", "start_urls", "user_agent", "allowed_hosts", "request", "cache",
-                "items", "pagination", "output"}
-_REQUEST_KEYS = {"rate_limit", "concurrency", "timeout", "retries", "backoff"}
+                "items", "detail", "pagination", "output"}
+_REQUEST_KEYS = {"rate_limit", "concurrency", "timeout", "retries", "backoff", "max_bytes"}
 _CACHE_KEYS = {"enabled", "dir", "ttl"}
 _ITEMS_KEYS = {"selector", "fields"}
 _FIELD_KEYS = {"selector", "attr", "many", "regex", "type", "default", "required", "absolute"}
-_PAGINATION_KEYS = {"next", "max_pages"}
-_OUTPUT_KEYS = {"format", "path", "include_source"}
+_DETAIL_KEYS = {"link", "attr", "selector", "fields"}
+_PAGINATION_KEYS = {"next", "max_pages", "template", "start", "stop", "step"}
+_OUTPUT_KEYS = {"format", "path", "include_source", "escape_formulas"}
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,7 @@ class RequestSpec:
     timeout: float = 15.0
     retries: int = 2
     backoff: float = 0.5  # first retry delay in seconds; doubles each retry
+    max_bytes: int | None = 10 * 1024 * 1024  # largest page body accepted, decompressed; None = no limit
 
 
 @dataclass(frozen=True)
@@ -77,10 +80,42 @@ class CacheSpec:
 
 @dataclass(frozen=True)
 class PaginationSpec:
-    """``next`` is a CSS selector for the link to the following page."""
+    """How to get from one listing page to the following one.
+
+    Either ``next`` is a CSS selector for the link to the following page, or
+    ``template`` is a URL containing ``{n}``, resolved against each start URL
+    and counted from ``start`` to ``stop`` (inclusive; ``None`` = until a page
+    has no items) in steps of ``step``. ``max_pages`` bounds both.
+    """
 
     next: str | None = None
     max_pages: int = 10
+    template: str | None = None
+    start: int = 1
+    stop: int | None = None
+    step: int = 1
+
+    def template_url(self, start_url: str, index: int) -> str | None:
+        """Return the URL of the ``index``-th (0-based) page of a template, or ``None`` past ``stop``."""
+        number = self.start + index * self.step
+        if self.template is None or (self.stop is not None and number > self.stop):
+            return None
+        return normalize_url(urljoin(start_url, self.template.replace("{n}", str(number))))
+
+
+@dataclass(frozen=True)
+class DetailSpec:
+    """Follow a link from every item and add fields from the page it leads to.
+
+    ``link`` is relative to the item element; ``None`` means the item element
+    itself is the link. ``selector`` narrows the detail page down to one
+    element; ``None`` means the whole document.
+    """
+
+    fields: tuple[FieldSpec, ...]
+    link: str | None = None
+    attr: str = "href"
+    selector: str | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +125,7 @@ class OutputSpec:
     format: str = "csv"
     path: str = "out/items.csv"
     include_source: bool = False
+    escape_formulas: bool = False  # CSV only: defuse cells a spreadsheet would run as a formula
 
 
 @dataclass(frozen=True)
@@ -107,11 +143,13 @@ class Recipe:
     pagination: PaginationSpec = field(default_factory=PaginationSpec)
     output: OutputSpec = field(default_factory=OutputSpec)
     description: str = ""
+    detail: DetailSpec | None = None
 
     @property
     def field_names(self) -> list[str]:
-        """Column names in recipe order."""
-        return [spec.name for spec in self.fields]
+        """Column names in recipe order: listing fields, then detail fields."""
+        detail_fields = self.detail.fields if self.detail else ()
+        return [spec.name for spec in (*self.fields, *detail_fields)]
 
 
 def load_recipe(path: str | Path, variables: dict[str, str] | None = None) -> Recipe:
@@ -121,6 +159,8 @@ def load_recipe(path: str | Path, variables: dict[str, str] | None = None) -> Re
         text = file_path.read_text(encoding="utf-8")
     except OSError as exc:
         raise RecipeError(f"cannot read recipe file: {exc.strerror or exc}", str(file_path)) from exc
+    except UnicodeDecodeError as exc:
+        raise RecipeError(f"recipe file is not valid UTF-8 ({exc.reason} at byte {exc.start})", str(file_path)) from exc
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
@@ -179,20 +219,24 @@ def parse_recipe(
     if not isinstance(user_agent, str) or not user_agent.strip():
         problems.append("'user_agent' must be a non-empty string")
         user_agent = DEFAULT_USER_AGENT
+    elif not (user_agent.strip().isascii() and user_agent.strip().isprintable()):
+        problems.append("'user_agent' must be one line of ASCII text (it is sent as an HTTP header)")
 
     hosts_raw = data.get("allowed_hosts") or []
     if not isinstance(hosts_raw, list) or not all(isinstance(host, str) for host in hosts_raw):
         problems.append("'allowed_hosts' must be a list of host names (host or host:port)")
         hosts_raw = []
-    allowed_hosts = frozenset(host.lower() for host in hosts_raw) | frozenset(
-        urlsplit(url).netloc.lower() for url in start_urls
+    allowed_hosts = frozenset(name for host in hosts_raw for name in _host_names(host)) | frozenset(
+        host_of(normalize_url(url)) for url in start_urls
     )
 
     request = _parse_request(data.get("request"), problems)
     cache = _parse_cache(data.get("cache"), problems)
     item_selector, fields = _parse_items(data.get("items"), problems)
-    pagination = _parse_pagination(data.get("pagination"), problems)
+    detail = _parse_detail(data.get("detail"), problems)
+    pagination = _parse_pagination(data.get("pagination"), start_urls, problems)
     output = _parse_output(data.get("output"), name, problems)
+    _check_field_collisions(fields, detail, output, problems)
 
     if problems:
         raise RecipeError(problems, source)
@@ -208,6 +252,7 @@ def parse_recipe(
         pagination=pagination,
         output=output,
         description=str(data.get("description") or ""),
+        detail=detail,
     )
 
 
@@ -264,6 +309,17 @@ def check_selector(selector: Any) -> str | None:
     return None
 
 
+def _host_names(host: str) -> set[str]:
+    """Spell a host the way normalised URLs do (an explicit default port is dropped there)."""
+    names = set()
+    for scheme in ("http", "https"):
+        try:
+            names.add(host_of(normalize_url(f"{scheme}://{host}")))
+        except ValueError:
+            names.add(host.lower())
+    return names
+
+
 def _parse_start_urls(value: Any, problems: list[str]) -> list[str]:
     if isinstance(value, str):
         value = [value]
@@ -273,19 +329,21 @@ def _parse_start_urls(value: Any, problems: list[str]) -> list[str]:
     urls: list[str] = []
     for url in value:
         try:
-            parts = urlsplit(url) if isinstance(url, str) else None
+            normalize_url(url if isinstance(url, str) else "")
         except ValueError:
-            parts = None
-        if parts is None or parts.scheme not in ("http", "https") or not parts.netloc:
             problems.append(f"start_urls: {url!r} is not an absolute http(s) URL")
-        elif url not in urls:
-            urls.append(url)
+        else:
+            if url not in urls:
+                urls.append(url)
     return urls
 
 
 def _parse_request(value: Any, problems: list[str]) -> RequestSpec:
     section = _section(value, _REQUEST_KEYS, "request", problems)
     defaults = RequestSpec()
+    max_bytes: int | None = None
+    if section.get("max_bytes", defaults.max_bytes) is not None:
+        max_bytes = _number(section, "max_bytes", defaults.max_bytes, "request", problems, minimum=1, integer=True)
     return RequestSpec(
         rate_limit=float(_number(section, "rate_limit", defaults.rate_limit, "request", problems,
                                  minimum=0, exclusive=True)),
@@ -294,6 +352,7 @@ def _parse_request(value: Any, problems: list[str]) -> RequestSpec:
         timeout=float(_number(section, "timeout", defaults.timeout, "request", problems, minimum=0, exclusive=True)),
         retries=_number(section, "retries", defaults.retries, "request", problems, minimum=0, integer=True),
         backoff=float(_number(section, "backoff", defaults.backoff, "request", problems, minimum=0)),
+        max_bytes=max_bytes,
     )
 
 
@@ -317,26 +376,57 @@ def _parse_items(value: Any, problems: list[str]) -> tuple[str, list[FieldSpec]]
         problems.append("'items' must be a mapping with 'selector' and 'fields'")
         return "", []
     _unknown_keys(value, _ITEMS_KEYS, "items", problems)
-    selector = value.get("selector")
+    selector: Any = value.get("selector")
     error = check_selector(selector)
     if error:
         problems.append(f"items.selector {error}")
         selector = ""
-
-    raw_fields = value.get("fields")
-    fields: list[FieldSpec] = []
-    if not isinstance(raw_fields, dict) or not raw_fields:
-        problems.append("items.fields must be a non-empty mapping of field name -> selector or options")
-        return selector, fields
-    for name, spec in raw_fields.items():
-        parsed = _parse_field(name, spec, problems)
-        if parsed is not None:
-            fields.append(parsed)
-    return selector, fields
+    return selector, _parse_fields(value.get("fields"), "items.fields", problems)
 
 
-def _parse_field(name: Any, spec: Any, problems: list[str]) -> FieldSpec | None:
-    label = f"items.fields.{name}"
+def _parse_fields(value: Any, section: str, problems: list[str]) -> list[FieldSpec]:
+    if not isinstance(value, dict) or not value:
+        problems.append(f"{section} must be a non-empty mapping of field name -> selector or options")
+        return []
+    parsed = [_parse_field(name, spec, section, problems) for name, spec in value.items()]
+    return [spec for spec in parsed if spec is not None]
+
+
+def _parse_detail(value: Any, problems: list[str]) -> DetailSpec | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        problems.append("'detail' must be a mapping with 'link' and 'fields'")
+        return None
+    _unknown_keys(value, _DETAIL_KEYS, "detail", problems)
+    for key in ("link", "selector"):
+        if value.get(key) is not None:
+            error = check_selector(value[key])
+            if error:
+                problems.append(f"detail.{key} {error}")
+    attr = value.get("attr", "href")
+    if not isinstance(attr, str) or not attr:
+        problems.append("detail.attr must be an attribute name")
+        attr = "href"
+    return DetailSpec(fields=tuple(_parse_fields(value.get("fields"), "detail.fields", problems)),
+                      link=value.get("link"), attr=attr, selector=value.get("selector"))
+
+
+def _check_field_collisions(fields: list[FieldSpec], detail: DetailSpec | None, output: OutputSpec,
+                            problems: list[str]) -> None:
+    """Every column needs its own name; a silent overwrite would lose data."""
+    listing = {spec.name for spec in fields}
+    detail_names = [spec.name for spec in detail.fields] if detail else []
+    for name in detail_names:
+        if name in listing:
+            problems.append(f"detail.fields.{name}: the name is already used in items.fields")
+    if output.include_source and "source_url" in (*listing, *detail_names):
+        section = "items" if "source_url" in listing else "detail"
+        problems.append(f"{section}.fields.source_url: the name is taken by the column that output.include_source adds")
+
+
+def _parse_field(name: Any, spec: Any, section: str, problems: list[str]) -> FieldSpec | None:
+    label = f"{section}.{name}"
     if not isinstance(name, str) or not _FIELD_NAME.match(name):
         problems.append(f"{label}: field names must be identifiers (letters, digits, '_')")
         return None
@@ -374,7 +464,7 @@ def _parse_field(name: Any, spec: Any, problems: list[str]) -> FieldSpec | None:
                      default=spec.get("default"), required=required, absolute=absolute)
 
 
-def _parse_pagination(value: Any, problems: list[str]) -> PaginationSpec:
+def _parse_pagination(value: Any, start_urls: list[str], problems: list[str]) -> PaginationSpec:
     section = _section(value, _PAGINATION_KEYS, "pagination", problems)
     defaults = PaginationSpec()
     next_selector = section.get("next")
@@ -384,7 +474,30 @@ def _parse_pagination(value: Any, problems: list[str]) -> PaginationSpec:
             problems.append(f"pagination.next {error}")
             next_selector = None
     max_pages = _number(section, "max_pages", defaults.max_pages, "pagination", problems, minimum=1, integer=True)
-    return PaginationSpec(next=next_selector, max_pages=max_pages)
+    if section.get("template") is None:
+        for key in ("start", "stop", "step"):
+            if key in section:
+                problems.append(f"pagination.{key} only applies together with pagination.template")
+        return PaginationSpec(next=next_selector, max_pages=max_pages)
+
+    template = section["template"]
+    if section.get("next") is not None:
+        problems.append("pagination.next and pagination.template are alternatives; use one of them")
+    start = _number(section, "start", defaults.start, "pagination", problems, minimum=0, integer=True)
+    step = _number(section, "step", defaults.step, "pagination", problems, minimum=1, integer=True)
+    stop: int | None = None
+    if section.get("stop") is not None:
+        stop = _number(section, "stop", start, "pagination", problems, minimum=start, integer=True)
+    spec = PaginationSpec(next=next_selector, max_pages=max_pages, template=template, start=start, stop=stop, step=step)
+    if not isinstance(template, str) or "{n}" not in template:
+        problems.append("pagination.template must be a URL containing '{n}', for example '?page={n}'")
+        return defaults
+    try:
+        for url in start_urls:
+            spec.template_url(url, 0)
+    except ValueError as exc:
+        problems.append(f"pagination.template does not give an http(s) URL ({exc})")
+    return spec
 
 
 def _parse_output(value: Any, recipe_name: str, problems: list[str]) -> OutputSpec:
@@ -403,4 +516,5 @@ def _parse_output(value: Any, recipe_name: str, problems: list[str]) -> OutputSp
     if path is None:
         path = f"out/{recipe_name}.{output_format}"
     return OutputSpec(format=output_format, path=path,
-                      include_source=_boolean(section, "include_source", False, "output", problems))
+                      include_source=_boolean(section, "include_source", False, "output", problems),
+                      escape_formulas=_boolean(section, "escape_formulas", False, "output", problems))
