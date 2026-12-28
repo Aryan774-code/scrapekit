@@ -176,8 +176,19 @@ class ItemStream:
             pass
 
     def has_leftovers(self) -> bool:
-        """True when an earlier run left items behind without finishing."""
-        return self.journal_path.is_file() and self.part_path.is_file() and self.part_path.stat().st_size > 0
+        """True when an earlier run finished at least one page without finishing as a whole.
+
+        A part file that only holds the CSV header, with a journal that only
+        has its first line, is what a run leaves that was stopped before its
+        first page: there is nothing in it to continue from.
+        """
+        if not self.part_path.is_file():
+            return False
+        try:
+            with self.journal_path.open("rb") as journal:
+                return sum(1 for _, _ in zip(range(2), journal)) == 2
+        except OSError:
+            return False
 
     def start(self, fingerprint: str, seeds: Sequence[str]) -> None:
         """Begin a new part file and journal, replacing whatever an earlier run left."""

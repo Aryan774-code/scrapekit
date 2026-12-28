@@ -37,6 +37,8 @@ MAX_TTL = 10 * 365 * 86400.0
 MAX_PAGES = 100_000
 MAX_PAGE_NUMBER = 10**9
 MAX_SITEMAP_URLS = 100_000
+MAX_RECIPE_VALUES = 1_000_000  # scalars, lists and mappings in one recipe, aliases expanded
+MAX_RECIPE_DEPTH = 50
 
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -197,6 +199,10 @@ def load_recipe(path: str | Path, variables: dict[str, str] | None = None) -> Re
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise RecipeError(f"invalid YAML: {exc}", str(file_path)) from exc
+    except (ValueError, OverflowError) as exc:  # PyYAML lets these through, e.g. for the date 2001-13-45
+        raise RecipeError(f"invalid YAML: a value cannot be read ({exc})", str(file_path)) from exc
+    except RecursionError as exc:
+        raise RecipeError("invalid YAML: the file is nested too deeply", str(file_path)) from exc
     return parse_recipe(data, variables=variables, source=str(file_path), default_name=file_path.stem)
 
 
@@ -220,6 +226,29 @@ def substitute(value: Any, variables: dict[str, str], problems: list[str]) -> An
     return value
 
 
+def _check_size(data: Any, source: str | None) -> None:
+    """Refuse data that YAML aliases have blown up, or that contains itself.
+
+    An alias is one object used in several places; everything after this
+    point walks the data as a tree, so ``[*a, *a, ...]`` nested a few levels
+    deep would be millions of values, and ``&a [*a]`` would never end.
+    """
+    count = 0
+    stack: list[tuple[Any, int]] = [(data, 0)]
+    while stack:
+        value, depth = stack.pop()
+        count += 1
+        if count > MAX_RECIPE_VALUES:
+            raise RecipeError(f"the recipe is too large: more than {MAX_RECIPE_VALUES} values (YAML aliases count "
+                              "once for every place they are used)", source)
+        if isinstance(value, (list, dict)):
+            if depth >= MAX_RECIPE_DEPTH:
+                raise RecipeError(f"the recipe is nested too deeply (more than {MAX_RECIPE_DEPTH} levels; an alias "
+                                  "that contains itself looks like this, too)", source)
+            children = value.values() if isinstance(value, dict) else value
+            stack.extend((child, depth + 1) for child in children)
+
+
 def parse_recipe(
     data: Any,
     *,
@@ -230,6 +259,7 @@ def parse_recipe(
     """Validate already-parsed YAML data and build a :class:`Recipe`."""
     if not isinstance(data, dict):
         raise RecipeError("a recipe must be a YAML mapping", source)
+    _check_size(data, source)
     problems: list[str] = []
     _unknown_keys(data, _RECIPE_KEYS, "recipe", problems)
 
@@ -343,6 +373,11 @@ def check_selector(selector: Any) -> str | None:
     return None
 
 
+def _has_control_characters(text: str) -> bool:
+    """True for text no operating system takes as a file name (a null byte, a line break, ...)."""
+    return any(ord(character) < 32 or ord(character) == 127 for character in text)
+
+
 def _host_names(host: str) -> set[str]:
     """Spell a host the way normalised URLs do (an explicit default port is dropped there)."""
     names = set()
@@ -434,6 +469,9 @@ def _parse_cache(value: Any, problems: list[str]) -> CacheSpec:
     directory = section.get("dir", defaults.dir)
     if not isinstance(directory, str) or not directory:
         problems.append("cache.dir must be a path string")
+        directory = defaults.dir
+    elif _has_control_characters(directory):
+        problems.append("cache.dir must not contain control characters")
         directory = defaults.dir
     ttl: float | None = defaults.ttl
     if "ttl" in section:
@@ -587,6 +625,9 @@ def _parse_output(value: Any, recipe_name: str, problems: list[str]) -> OutputSp
     path = section.get("path")
     if path is not None and (not isinstance(path, str) or not path):
         problems.append("output.path must be a file path string")
+        path = None
+    elif path is not None and _has_control_characters(path):
+        problems.append("output.path must not contain control characters")
         path = None
     if output_format is None:  # infer from the file extension, default to CSV
         suffix = Path(path).suffix.lower().lstrip(".") if path else ""

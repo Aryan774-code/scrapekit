@@ -34,7 +34,7 @@ from scrapekit.errors import FetchError, RobotsDisallowed
 from scrapekit.ratelimit import HostRateLimiter
 from scrapekit.recipe import RequestSpec
 from scrapekit.robots import RobotsPolicy
-from scrapekit.urls import host_of, normalize_url, redact_url, resolve_link
+from scrapekit.urls import host_of, normalize_url, redact_url, resolve_link, shown
 
 logger = logging.getLogger(__name__)
 
@@ -325,7 +325,7 @@ class Fetcher:
             try:
                 target = resolve_link(url, location)
             except ValueError as exc:
-                raise FetchError(requested, f"redirect to unsupported URL {redact_url(location[:200])!r}") from exc
+                raise FetchError(requested, f"redirect to unsupported URL {shown(location)!r}") from exc
             if self.allowed_hosts is not None and host_of(target) not in self.allowed_hosts:
                 raise FetchError(requested, f"redirect to {target} leaves the allowed hosts")
             record.outcome, record.detail = "redirect", f"to {target}"

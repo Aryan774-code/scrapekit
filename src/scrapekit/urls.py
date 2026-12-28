@@ -15,7 +15,9 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 import httpx
 
 _ENCODED_DOT = re.compile("%2e", re.IGNORECASE)
-_USERINFO = re.compile(r"(?<=//)[^/?#@\s]*@")
+# Everything between "//" and the last "@" of the authority. Passwords may contain "@" and spaces.
+_USERINFO = re.compile(r"(?<=//)[^/?#]*@")
+_SHOWN = 200  # characters of an unusable URL that are put into a message
 
 
 def redact_url(url: object) -> str:
@@ -27,6 +29,15 @@ def redact_url(url: object) -> str:
     return _USERINFO.sub("***@", str(url))
 
 
+def shown(url: object) -> str:
+    """A redacted and shortened form of ``url`` for messages.
+
+    The redaction comes first: cutting first could cut off the ``@`` that
+    marks the credentials, and what is left of them would be shown.
+    """
+    return redact_url(url)[:_SHOWN]
+
+
 def normalize_url(url: str) -> str:
     """Return ``url`` in the form it is requested in, without its fragment.
 
@@ -36,12 +47,12 @@ def normalize_url(url: str) -> str:
     """
     parts = urlsplit(urldefrag(url).url)  # raises ValueError for a malformed host
     if parts.scheme not in ("http", "https"):
-        raise ValueError(f"not an http(s) URL: {redact_url(url[:200])!r}")
+        raise ValueError(f"not an http(s) URL: {shown(url)!r}")
     if not parts.hostname:
-        raise ValueError(f"no host in URL: {redact_url(url[:200])!r}")
+        raise ValueError(f"no host in URL: {shown(url)!r}")
     if "@" in parts.netloc:
         # Credentials would end up in the output, the report, the cache and the logs.
-        raise ValueError(f"URLs with credentials (user:password@host) are not supported: {redact_url(url[:200])!r}")
+        raise ValueError(f"URLs with credentials (user:password@host) are not supported: {shown(url)!r}")
     _ = parts.port  # raises ValueError when it is not a number from 0 to 65535
     # "%2e" is just another spelling of ".", and servers resolve it like one.
     parts = parts._replace(path=_ENCODED_DOT.sub(".", parts.path) or "/")

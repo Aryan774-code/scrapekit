@@ -73,6 +73,7 @@ async def sitemap_urls(fetcher: Fetcher, spec: SitemapSpec, allowed_hosts: froze
         say(f"  sitemap  {robots_url}  [{reason}]")
 
     urls: list[str] = []
+    kept_urls: set[str] = set()
     seen_files: set[str] = set()
     while queue and len(urls) < spec.limit:
         url = queue.popleft()
@@ -110,8 +111,9 @@ async def sitemap_urls(fetcher: Fetcher, spec: SitemapSpec, allowed_hosts: froze
                 continue
             if is_index:
                 queue.append(target)
-            elif host_of(target) in allowed_hosts and _matches(target, spec.match) and target not in urls:
+            elif host_of(target) in allowed_hosts and _matches(target, spec.match) and target not in kept_urls:
                 urls.append(target)
+                kept_urls.add(target)
                 kept += 1
                 if len(urls) >= spec.limit:
                     break

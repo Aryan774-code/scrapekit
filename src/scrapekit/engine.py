@@ -135,10 +135,14 @@ def recipe_fingerprint(recipe: Recipe) -> str:
 async def seed_urls(fetcher: Fetcher, recipe: Recipe, say: Reporter) -> tuple[list[str], list[PageResult]]:
     """Return the start URLs of a crawl: the literal ones, then those found in sitemaps."""
     seeds = list(recipe.start_urls)
+    known = set(seeds)  # a sitemap can list 100000 URLs; looking each one up in a list would take minutes
     pages: list[PageResult] = []
     for spec in recipe.sitemaps:
         found, sitemap_pages = await sitemap_urls(fetcher, spec, recipe.allowed_hosts, say)
-        seeds.extend(url for url in found if url not in seeds)
+        for url in found:
+            if url not in known:
+                known.add(url)
+                seeds.append(url)
         pages.extend(sitemap_pages)
     return seeds, pages
 
@@ -303,6 +307,8 @@ def output_fieldnames(recipe: Recipe) -> list[str]:
 
 def _check_writable(path: Path) -> None:
     """Fail before the crawl, not after it, when a file obviously cannot be written."""
+    if "\0" in str(path):  # pathlib and open() answer this one with a ValueError, at different moments
+        raise ScrapekitError(f"cannot write {str(path)!r}: the path contains a null byte")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
