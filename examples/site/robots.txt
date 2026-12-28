@@ -1,0 +1,5 @@
+# robots.txt of the scrapekit fixture site.
+# The staff area is off limits to every crawler; scrapekit must respect that.
+
+User-agent: *
+Disallow: /private/
