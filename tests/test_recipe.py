@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import textwrap
 from pathlib import Path
 from typing import Any
@@ -181,13 +182,22 @@ def test_load_recipe_reports_missing_files_and_bad_yaml(tmp_path: Path) -> None:
 
 def test_recipe_shown_in_the_readme_is_valid() -> None:
     readme = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
-    recipe = parse(readme.split("```yaml\n", 1)[1].split("```", 1)[0])
+    reference = readme.split("## Recipe reference\n", 1)[1]
+    recipe = parse(reference.split("```yaml\n", 1)[1].split("```", 1)[0])
     assert recipe.user_agent == "my-bot/1.0 (contact: me@example.org)"
     assert recipe.detail is not None and recipe.request.max_bytes == 10485760
+    assert recipe.request.max_crawl_delay == 60
 
 
-@pytest.mark.parametrize("name", ["books.yml", "books_detail.yml", "catalogue_jsonl.yml"])
+def test_readme_does_not_quote_a_test_count() -> None:
+    readme = (EXAMPLES.parent / "README.md").read_text(encoding="utf-8")
+    assert re.search(r"\d+ (tests|passed)", readme) is None
+
+
+@pytest.mark.parametrize("name", ["books.yml", "books_detail.yml", "catalogue_jsonl.yml", "books_sitemap.yml"])
 def test_bundled_recipes_are_valid_and_point_at_loopback(name: str) -> None:
     recipe = load_recipe(EXAMPLES / name)
     assert recipe.name == Path(name).stem
+    assert recipe.start_urls or recipe.sitemaps
     assert all(url.startswith("http://127.0.0.1:") for url in recipe.start_urls)
+    assert all(spec.site.startswith("http://127.0.0.1:") for spec in recipe.sitemaps)

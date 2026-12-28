@@ -1,8 +1,78 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-29
+
+### Changed behaviour (read this before upgrading)
+
+- **A robots.txt that answers 408 or 429 now blocks the host** for the run.
+  It used to be read as "no robots.txt, everything is allowed".
+- **`User-agent` groups in robots.txt match the exact product token**, not a
+  substring. `User-agent: kit` used to apply to `scrapekit`; it no longer does.
+  A group now applies when its name equals the leading run of letters, `-` and
+  `_` of your `user_agent`, compared without case. Recipes whose user agent
+  relied on a partial match fall back to the `*` group.
+- **A `Crawl-delay` above `request.max_crawl_delay` (default 60 s) skips the
+  host**, with the reason in the progress output and the report. Before, the
+  run waited that long between requests, so `Crawl-delay: 1e9` hung it. Raise
+  the setting (up to 3600) to crawl such a site slowly.
+- **URLs with credentials (`user:password@host`) are rejected.** A start URL
+  of that form is a validation error; in links and redirects it is not
+  followed. They used to be requested, and written to the report and cache.
+- **Numbers in recipes have upper bounds** and must be finite, and a
+  `pagination.template` that leaves the allowed hosts is a validation error
+  (it used to be skipped at run time). Recipes with, for example,
+  `retries: 50` or `timeout: .inf` are now rejected by `check`. The limits are
+  listed in the README.
+- **robots.txt is retried** like a page (network errors, 408, 429, 5xx), so a
+  run against a site whose robots.txt is down takes `retries` attempts before
+  it gives up. These attempts are counted in `retries` and `robots_requests`.
+- **A robots.txt redirect to a host outside `allowed_hosts` is refused** and
+  the host is treated as disallowed.
+- **Expired cache entries are revalidated** instead of downloaded again when
+  the server sent an `ETag` or `Last-Modified`. Such a page shows up as a cache
+  hit that also cost one request.
+- **Output is written through `<output>.part`.** While a run is in progress
+  that file and `<output>.resume.jsonl` exist next to the output; they are
+  removed when the run ends normally and kept when it is interrupted.
+- The default `user_agent` is now `scrapekit/0.2`.
+- The run report has new keys: `status`, `output.partial_path`,
+  `totals.items_resumed` and `totals.revalidated`; `kind` can be `sitemap`.
+- `scrapekit run --max-pages` accepts at most 100000.
 
 ### Added
+
+- **Streaming, resumable output.** Items are written page by page, and the
+  command line no longer keeps them in memory. An interrupted run (Ctrl+C or a
+  crash) leaves the earlier output untouched, keeps a valid partial file and
+  still writes the report (`"status": "interrupted"`).
+  `scrapekit run --resume` / `run_recipe(resume=True)` continues it without
+  requesting the finished pages again. `run_recipe(keep_items=False)` and
+  `CrawlResult.item_count` are the library side of this.
+- **Conditional requests.** `ETag` and `Last-Modified` are stored in the
+  cache; an entry past its TTL is checked with `If-None-Match` /
+  `If-Modified-Since`, and a `304 Not Modified` counts as a cache hit.
+- **Sitemap seeding.** `start_urls` accepts
+  `{sitemap: URL, match: PATTERN, limit: N}` entries: the sitemaps named in the
+  site's robots.txt are fetched politely and their URLs, filtered by
+  `allowed_hosts`, become start URLs. Example: `examples/books_sitemap.yml`.
+- `request.max_crawl_delay`.
+- `scrapekit check` warns when `user_agent` has no product token that a
+  robots.txt could address.
+- `python -m scrapekit --version` is covered by a test; the version is written
+  in one place (`scrapekit/_version.py`).
+- A `py.typed` marker, project URLs and classifiers for Python 3.11 to 3.14.
+- CI: ruff, mypy, coverage with a floor, a build job, Python 3.11 to 3.14 on
+  Ubuntu plus Windows.
+- Tests for `scrapekit serve`: directory listing, path traversal, bad ports.
+
+### Fixed
+
+- Output files and the report are written atomically (temporary file, then
+  rename), so a failure half way leaves the earlier file intact.
+
+The entries below were made earlier in the 0.2.0 cycle.
+
+### Added (earlier)
 
 - `detail` section in recipes: follow a link from each item and merge fields
   from its detail page. Example: `examples/books_detail.yml`.
@@ -16,7 +86,7 @@
 - `Retry-After` is also understood as an HTTP date, and `Crawl-delay` as a
   decimal number.
 
-### Fixed
+### Fixed (earlier)
 
 Politeness:
 
@@ -63,3 +133,10 @@ Validation and documentation:
 - A host whose robots.txt cannot be read is no longer reported as if a rule
   disallowed it.
 - The recipe in the README's reference section was not valid YAML.
+
+## 0.1.0
+
+First version: YAML recipes with strict validation, CSS-selector extraction,
+"next"-link pagination, robots.txt enforcement, per-host rate limiting,
+retries with backoff, an on-disk cache, CSV and JSON Lines output, and the
+`check`, `run` and `serve` commands with a bundled fixture site.

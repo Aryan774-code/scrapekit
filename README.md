@@ -6,7 +6,7 @@ scrapekit does the fetching: asynchronously with `httpx`, but only as fast as
 you allow, only where `robots.txt` permits, with retries, and with a disk cache
 so that the same page is not downloaded twice while you work on a recipe.
 
-It is a small project (about 2,400 lines including docstrings) meant for
+It is a small project meant for
 structured extraction from server-rendered pages you are allowed to scrape. It
 does not run JavaScript and it is not a crawling framework like Scrapy.
 
@@ -17,9 +17,11 @@ at a site you do not operate:
 
 - **robots.txt** - scrapekit fetches and obeys it for every host, including
   redirect targets, and there is deliberately no option to turn that off. If
-  robots.txt cannot be read because of a server error or a network failure,
-  the host is treated as disallowed. A `Crawl-delay` longer than your own rate
-  limit is honoured.
+  robots.txt cannot be read (a server error, a network failure, or a 408/429
+  that says "not now") the host is treated as disallowed. A `Crawl-delay`
+  longer than your own rate limit is honoured; one longer than
+  `request.max_crawl_delay` (60 seconds by default) makes scrapekit skip the
+  host instead of crawling it faster than it asked for.
 - **Terms of service** - robots.txt is not the whole story. Read the site's
   terms; many forbid automated collection or reuse of their content, and an
   official API or data export is the better choice when one exists. scrapekit
@@ -46,13 +48,18 @@ runs against a fictional fixture site served from `examples/site` on
   leads to.
 - Pagination by following a "next" link or by counting up a URL template
   (`?page={n}`), with a page cap per start URL.
+- Start URLs from the sitemaps a site names in its robots.txt.
 - Async fetching with a global concurrency limit and a per-host rate limiter.
 - robots.txt enforcement per host, including on every redirect hop.
 - Retries with exponential backoff for network errors and HTTP 429/5xx,
   honouring `Retry-After` (seconds or an HTTP date, up to 60 seconds).
 - A size limit for page bodies, enforced while they are downloaded.
-- On-disk response cache with a TTL.
-- CSV and JSON Lines output, and an optional JSON report about every URL of a run.
+- On-disk response cache with a TTL; expired entries are revalidated with
+  `ETag` / `Last-Modified`, so an unchanged page is not downloaded again.
+- CSV and JSON Lines output, written page by page and swapped into place when
+  the crawl ends. An interrupted run keeps a valid partial file and can be
+  continued with `--resume`.
+- An optional JSON report about every URL of a run.
 - `--var` placeholders so one recipe can target different base URLs.
 
 ## Install
@@ -75,7 +82,8 @@ pip install -e ".[dev]"
 
 Runtime dependencies: [httpx](https://pypi.org/project/httpx/),
 [beautifulsoup4](https://pypi.org/project/beautifulsoup4/) and
-[PyYAML](https://pypi.org/project/PyYAML/). `[dev]` adds pytest.
+[PyYAML](https://pypi.org/project/PyYAML/). `[dev]` adds pytest, pytest-cov,
+ruff, mypy, build and twine.
 
 HTML is parsed with BeautifulSoup on top of the standard library's
 `html.parser`, so no compiled parser is required. `selectolax` (which also
@@ -86,8 +94,8 @@ and Python version.
 ## Quick start
 
 The demo needs two terminals: one serves the fixture site, the other scrapes
-it. All output below was copied from real runs on Linux with Python 3.14
-(timings will differ on your machine).
+it. The output below was copied from real runs on Linux, except where a
+transcript says it is illustrative (timings will differ on your machine).
 
 ```console
 $ scrapekit serve examples/site
@@ -233,6 +241,61 @@ $ head -3 out/catalogue.jsonl
 {"title": "A Ledger of Small Hours", "tags": ["poetry"], "available": "Out of stock", "source_url": "http://127.0.0.1:8765/index.html"}
 ```
 
+### Start URLs from a sitemap
+
+`examples/books_sitemap.yml` has no literal start URL. It asks for the pages
+listed in the sitemaps that the site's robots.txt names, and keeps those whose
+path matches `/books/*`:
+
+```yaml
+start_urls:
+  - sitemap: ${base_url}/          # any URL of the site; its robots.txt is read
+    match: "/books/*"              # optional
+    limit: 50                      # optional, default 500
+```
+
+```console
+$ scrapekit run examples/books_sitemap.yml
+Recipe: books_sitemap (0 start URLs + 1 sitemap source, 4 request(s)/s per host)
+  sitemap  http://127.0.0.1:8765/sitemap.xml  [200, 12 of 15 URL(s) kept]
+  fetched  http://127.0.0.1:8765/books/pl-001.html  [200, 1 item(s)]
+  fetched  http://127.0.0.1:8765/books/pl-002.html  [200, 1 item(s)]
+  ...
+Done: 12 item(s) from 12 page(s) in 3.29s
+  requests: 13 page + 1 robots.txt, cache hits: 0, retries: 0
+  blocked by robots.txt: 0, errors: 0, items dropped (missing required field): 0
+Wrote out/books_sitemap.jsonl (jsonl)
+```
+
+The fixture sitemap names `http://127.0.0.1:8765`, so this example only works
+with `scrapekit serve` on its default port.
+
+### Interrupting and resuming
+
+Items are written to `<output>.part` as each page is finished. If you press
+Ctrl+C (or the process dies), the output of an earlier run is untouched and
+the part file holds the items of every completed page as whole rows:
+
+```console
+$ scrapekit run examples/books.yml
+Recipe: books (1 start URL, 2 request(s)/s per host)
+  fetched  http://127.0.0.1:8765/index.html  [200, 4 item(s)]
+^CThe items of the pages completed so far are in out/books.csv.part; run the same command with --resume to continue.
+interrupted
+
+$ scrapekit run examples/books.yml --resume
+Recipe: books (1 start URL, 2 request(s)/s per host)
+  resumed  out/books.csv.part  [4 item(s) from the interrupted run]
+  fetched  http://127.0.0.1:8765/page-2.html  [200, 4 item(s)]
+  fetched  http://127.0.0.1:8765/page-3.html  [200, 3 item(s)]
+Done: 11 item(s) (4 of them from the interrupted run) from 2 page(s) in 1.03s
+  ...
+Wrote out/books.csv (csv)
+```
+
+(This transcript is illustrative: where the interruption lands depends on when
+you press the key. The test suite does the same thing at fixed points.)
+
 ## Recipe reference
 
 ```yaml
@@ -244,8 +307,11 @@ vars:                             # ${name} placeholders; override with --var na
 
 start_urls:
   - ${base_url}/index.html
+#  - sitemap: ${base_url}/        # or: the pages listed in the site's sitemaps (see below)
+#    match: "/books/*"
+#    limit: 500
 
-user_agent: "my-bot/1.0 (contact: me@example.org)" # default: scrapekit/0.1
+user_agent: "my-bot/1.0 (contact: me@example.org)" # default: scrapekit/0.2
 allowed_hosts: []                 # extra hosts pagination/redirects may reach;
                                   # the hosts of start_urls are always allowed
 
@@ -256,11 +322,13 @@ request:
   retries: 2           # extra attempts for network errors/429/5xx (default 2)
   backoff: 0.5         # first retry delay; doubles each retry     (default 0.5)
   max_bytes: 10485760  # largest page body, decompressed; null = no limit (default 10 MiB)
+  max_crawl_delay: 60  # skip a host whose robots.txt asks for a longer Crawl-delay (default 60)
 
 cache:
   enabled: true        # default true
   dir: .scrapekit-cache
-  ttl: 86400           # seconds; null = never expires             (default 86400)
+  ttl: 86400           # seconds until an entry is revalidated or fetched again;
+                       # null = never                              (default 86400)
 
 items:
   selector: article.book          # one match = one output row
@@ -320,6 +388,29 @@ Notes:
   for a spreadsheet and you do not trust the site.
 - Relative `output.path` and `cache.dir` are resolved against the directory
   `scrapekit` is run from.
+- URLs with credentials (`http://user:password@host/`) are not supported. As a
+  start URL they are a validation error; found in a link or a redirect they are
+  not followed. Error messages, logs and the report show `***@` in their place.
+- Numbers have upper bounds, and infinity is never accepted: `rate_limit` up
+  to 1000, `concurrency` 64, `timeout` 600, `retries` 10, `backoff` 60,
+  `max_bytes` 1 GiB, `max_crawl_delay` 3600, `cache.ttl` ten years,
+  `max_pages` 100000, a sitemap `limit` 100000. A single backoff pause never
+  exceeds 300 seconds.
+
+### Sitemaps
+
+- A `sitemap` entry names a site, not a sitemap file. scrapekit reads the
+  `Sitemap:` lines of that site's robots.txt, fetches those files like any
+  page (robots.txt, rate limit, retries, size limit and cache apply) and uses
+  the URLs in their `<loc>` elements as start URLs, in the order listed.
+- Only URLs on the site's own host or in `allowed_hosts` are kept, and sitemap
+  files on other hosts are not fetched. `match` is a shell-style pattern
+  (`*`, `?`) for the path and query; `limit` caps the number of URLs.
+- Sitemap index files are followed, up to 20 sitemap files per entry.
+  Compressed sitemaps (`.xml.gz`) are not read.
+- A sitemap that cannot be fetched counts as a failed page (exit code 1). A
+  site whose robots.txt names no sitemap gives no start URLs.
+- Literal URLs and `sitemap` entries can be mixed; literal ones come first.
 
 ### Detail pages
 
@@ -340,6 +431,8 @@ Notes:
 
 ### Template pagination
 
+- The template must stay on the host of a start URL or on one of
+  `allowed_hosts`; anything else is a validation error.
 - The pages are exactly the template with `{n}` = `start`, `start + step`, ...
   The start URL is only the base it is resolved against and is **not** requested
   itself. `scrapekit check` prints the first resulting URL.
@@ -354,21 +447,40 @@ Notes:
 | Command | Purpose | Exit code |
 | --- | --- | --- |
 | `scrapekit check RECIPE [--probe] [--var K=V]` | validate; optionally test against the first page | 0 valid, 2 invalid, 1 if the probe matched nothing |
-| `scrapekit run RECIPE [--var K=V] [-o PATH] [-f csv\|jsonl] [--max-pages N] [--no-cache] [--refresh] [--report PATH] [-q] [-v]` | crawl and write the output file | 0 ok, 1 if any page failed or none was fetched, 2 invalid recipe or unwritable output |
+| `scrapekit run RECIPE [--var K=V] [-o PATH] [-f csv\|jsonl] [--max-pages N] [--no-cache] [--refresh] [--resume] [--report PATH] [-q] [-v]` | crawl and write the output file | 0 ok, 1 if any page failed or none was fetched, 2 invalid recipe or unwritable output, 130 interrupted |
 | `scrapekit serve DIR [--port 8765]` | serve a directory on 127.0.0.1 for local demos | - |
 
+`python -m scrapekit` is the same program as the `scrapekit` command.
+
 `--no-cache` neither reads nor writes the cache; `--refresh` ignores cached
-responses but stores the fresh ones. `-v` logs retries to stderr. A page that
+responses (it downloads again and does not ask "has this changed?") but stores
+the fresh ones. `-v` logs retries to stderr. A page that
 robots.txt disallows is reported as blocked and does not make the run fail, as
 long as other pages were fetched. A run that fetches no page at all, for example
 because the site is down, exits with 1 and leaves an existing output file as it
 is.
 
+Output is never written in place. Items go to `<output>.part` page by page,
+with a journal `<output>.resume.jsonl` beside it, and the part file replaces
+the output in one step when the crawl ends; the journal is then removed. After
+an interruption both files stay. `--resume` continues from them: pages already
+written are not requested again, and the recipe must be the same as before
+(otherwise it is an error, and running without `--resume` starts over). Without
+`--resume` a leftover part file is replaced. `-o`, `--no-cache` and request
+settings may differ between the two runs; selectors, start URLs, pagination and
+the output format may not.
+
+`check` prints a warning when `user_agent` does not start with a name made of
+letters, `-` or `_`: such a user agent can only be addressed by the
+`User-agent: *` group of a robots.txt.
+
 ### Run report
 
 `--report PATH` (or `run_recipe(recipe, report_path=...)`) writes one JSON
-object with `recipe`, `started_at` (UTC), `duration_seconds`, `output`,
-`totals`, `urls` and `detail_problems`. `urls` has one entry per URL, in the
+object with `recipe`, `status` (`complete` or `interrupted`), `started_at`
+(UTC), `duration_seconds`, `output`, `totals`, `urls` and `detail_problems`.
+The report is also written when the run is interrupted; `output.partial_path`
+then names the part file. `urls` has one entry per URL, in the
 order they were finished, with redirects listed hop by hop:
 
 ```json
@@ -385,12 +497,19 @@ order they were finished, with redirects listed hop by hop:
 }
 ```
 
-- `kind` is `page`, `detail` or `robots`. The outcome counts in `totals` leave
-  the `robots` entries out.
-- `outcome` is `ok`, `redirect`, `blocked` (robots.txt), `error`, `skipped`
+- `kind` is `page`, `detail`, `sitemap` or `robots`. The outcome counts in
+  `totals` leave the `robots` entries out.
+- `totals.items` is the number of items in the output; after `--resume`,
+  `totals.items_resumed` of them come from the interrupted run, whose URLs are
+  not listed again.
+- `outcome` is `ok`, `redirect`, `blocked` (robots.txt, including a host skipped
+  for its `Crawl-delay`), `error`, `skipped`
   (host not allowed, or redirected to a page already visited) or `end` (template
   pagination ran past the last page). `detail` says why.
-- `source` is `network`, `cache`, or `null` if nothing was requested.
+- `source` is `network`, `cache`, or `null` if nothing was requested. A stale
+  cache entry that the server confirmed has `source: "cache"`, `status: 304`
+  and one attempt; `totals.revalidated` counts them, and they are part of
+  `totals.cache_hits` and of `totals.page_requests`.
 - `seconds` is the time spent on requests, without rate-limit and retry waits.
 - `detail_problems` lists the items kept without detail fields: `item_index`
   (0-based row of the output), `page_url`, `url` and `reason`.
@@ -402,8 +521,15 @@ from scrapekit import load_recipe, run_recipe
 
 recipe = load_recipe("examples/books.yml", {"base_url": "http://127.0.0.1:8765"})
 result = run_recipe(recipe)
-print(len(result.items), result.blocked, [page.detail for page in result.errors])
+print(result.item_count, result.blocked, [page.detail for page in result.errors])
 ```
+
+`run_recipe` writes the output file page by page. `result.items` holds the
+items as well, unless you pass `keep_items=False` (what the command line does,
+so that memory use does not grow with the number of items);
+`result.item_count` is always set. `resume=True` continues an interrupted run.
+If the crawl is interrupted, the exception (`KeyboardInterrupt`, for example)
+is passed on after the part file is closed and the report written.
 
 `scrapekit.crawl(recipe)` is the async equivalent and returns the items without
 writing a file.
@@ -426,23 +552,27 @@ fetcher.py     robots check -> disk cache -> rate limit -> GET with retries
     |               |              |             |
     |           robots.py      cache.py     ratelimit.py
     v
-writers.py     CSV / JSON Lines        report.py   JSON run report
+writers.py     <output>.part, page by page -> output        report.py   JSON run report
 ```
+
+`sitemap.py` sits beside `engine.py`: it turns `sitemap` entries into start
+URLs before the chains begin, through the same `fetcher.py`.
 
 | Module | Responsibility |
 | --- | --- |
 | `recipe.py` | frozen dataclasses for a recipe; strict validation with all problems collected |
 | `urls.py` | one normal form for URLs, used for robots.txt, rate limits, cache and de-duplication |
 | `fetcher.py` | the request pipeline; manual redirect handling so every hop is re-checked; logs every URL |
-| `robots.py` | fetches robots.txt once per origin, applies RFC 9309 rules, exposes Crawl-delay |
+| `robots.py` | fetches robots.txt once per origin, applies RFC 9309 rules, exposes Crawl-delay and Sitemap lines |
+| `sitemap.py` | start URLs from the sitemaps named in robots.txt |
 | `ratelimit.py` | per-host queue and request spacing; a slow host does not hold up the others |
-| `cache.py` | one JSON file per URL (SHA-256 name), TTL, atomic writes |
+| `cache.py` | one JSON file per URL (SHA-256 name), TTL, validators for revalidation, atomic writes |
 | `charset.py` | page encoding: BOM, `Content-Type`, `<meta>`, then UTF-8 |
 | `extract.py` | item and field extraction, type conversion, next-link discovery |
 | `detail.py` | follows item links, merges detail fields, fetches shared links once |
-| `engine.py` | crawl loop, visited-URL de-duplication, stable result ordering |
+| `engine.py` | crawl loop, visited-URL de-duplication, stable result ordering, resuming |
 | `results.py` | what a crawl returns: items, page outcomes, detail problems |
-| `writers.py` | CSV and JSON Lines output |
+| `writers.py` | CSV and JSON Lines output: atomic writes, the part file and its journal |
 | `report.py` | the JSON run report |
 | `devserver.py` | loopback-only static server used by the demo and the tests |
 | `cli.py` | argument parsing and output formatting |
@@ -462,8 +592,19 @@ Design decisions worth knowing:
 - **Cache hits skip the rate limiter**, because they do not touch the network.
   robots.txt itself is not cached on disk: rules can change, and it is one
   request per host per run.
-- **Unknown means no.** A 5xx or unreachable robots.txt blocks the host for the
-  run instead of being read as permission.
+- **Unknown means no.** A robots.txt that answers 5xx, 408 or 429, or cannot be
+  reached, is retried like a page; if it still fails, the host is blocked for
+  the run instead of this being read as permission. A robots.txt that redirects
+  to a host outside `allowed_hosts` is treated the same way.
+- **User-agent groups match the exact product token.** `User-agent: kit` does
+  not apply to `scrapekit`; a prefix or substring match would pick up rules
+  meant for other crawlers, or miss the ones meant for this one.
+- **What is on disk is always a prefix of the final output.** The chain of the
+  first start URL writes each page as it finishes; later chains queue their
+  pages until the chains before them are done. That keeps the order stable and
+  makes resuming a matter of "continue after the last row". The price: with
+  several start URLs, the pages of later chains wait in memory until it is
+  their turn.
 - **Results are ordered by start URL**, then by page, regardless of which
   request finished first. The exception: if the chains of two start URLs run
   into the same page, the one that gets there first keeps it.
@@ -472,25 +613,25 @@ Design decisions worth knowing:
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest
+python -m pytest                 # add --cov=scrapekit for coverage
+python -m ruff check .
+python -m mypy src
 ```
 
-The suite has 164 tests. Unit tests cover recipe validation, extraction, the
-cache, the rate limiter, robots.txt rules and the writers with fake clocks and
-no sockets. Integration tests start a local HTTP server on `127.0.0.1` with an
+Unit tests cover recipe validation, extraction, the cache, the rate limiter,
+robots.txt rules, sitemap parsing and the writers with fake clocks and no
+sockets. Integration tests start a local HTTP server on `127.0.0.1` with an
 ephemeral port, serve `examples/site` plus a few deliberately misbehaving
-routes (503 then success, 429 with `Retry-After`, redirects into a disallowed
-area, redirect loops, malformed links, corrupt compression), record every request the server receives, and assert on
-what scrapekit did and did not ask for. No test needs internet access.
+routes (503 then success, 429 with `Retry-After`, a throttled or redirected
+robots.txt, redirects into a disallowed area, redirect loops, malformed links,
+links with credentials, corrupt compression, conditional requests), record
+every request the server receives, and assert on what scrapekit did and did not
+ask for. Interrupted runs are simulated by raising `KeyboardInterrupt` at fixed
+points of a crawl. No test needs internet access.
 
-Last local result (Linux, Python 3.14.9; the suite also passes there with 3.11.18):
-
-```
-164 passed in 15.02s
-```
-
-A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the same command
-on Ubuntu and Windows with Python 3.11 and 3.14 on every push.
+A GitHub Actions workflow (`.github/workflows/tests.yml`) runs ruff, mypy, the
+test suite with a coverage floor on Ubuntu (Python 3.11 to 3.14) and Windows,
+and builds the distributions, on pushes to `main` and on pull requests.
 
 ## Limitations
 
@@ -498,23 +639,33 @@ on Ubuntu and Windows with Python 3.11 and 3.14 on every push.
   in the browser need a different tool.
 - **One listing shape per recipe**, and one level of detail pages: links on a
   detail page are not followed further.
-- **Pagination is a "next" link or a counted URL.** No infinite scroll, no
-  sitemap discovery.
-- **Results are held in memory** and written when the crawl ends, so very large
-  crawls are not what this is for, and an interrupted run (Ctrl+C) writes
-  neither the output nor the report. There is no limit on the number of detail
-  pages other than `max_pages` times the items per page.
+- **Pagination is a "next" link or a counted URL.** No infinite scroll.
+  Sitemaps are only found through robots.txt, and compressed ones are not read.
+- **Memory.** The command line writes items page by page and does not keep
+  them. What still grows with a crawl is small per URL: one record for the
+  report, the set of visited URLs, and for recipes with a `detail` section the
+  fields of each detail page (kept so that a link shared by several items is
+  fetched once). With several start URLs, the pages of later chains wait in
+  memory until the earlier chains are done. There is no limit on the number of
+  detail pages other than `max_pages` times the items per page.
+- **Resuming** continues after the last page that was written. It needs the
+  part file and its journal from the interrupted run, and an unchanged recipe.
+  A run that ended normally, even with failed pages, is not resumable; run it
+  again and the cache answers the pages that worked.
 - **`timeout` applies to each network operation**, not to a whole response, so a
   server that trickles data can hold a connection for long.
 - **No authentication, cookies handling or form submission** beyond what a
   plain GET does. Sites that require login are out of scope.
-- **robots.txt**: `Request-rate`, `Sitemap` and similar extensions are ignored,
-  and robots.txt itself is not retried. Your product name for matching
-  `User-agent` lines is the part of `user_agent` before the first `/`.
+- **robots.txt**: `Request-rate` and similar extensions are ignored. Your
+  product name for matching `User-agent` lines is the leading run of letters,
+  `-` and `_` in `user_agent` (`my-bot` for `my-bot/1.0`, `bot` for `bot2/1.0`).
+  There is no way to switch robots.txt off.
 - **`Retry-After` is capped at 60 seconds**; a server that asks for more is
   retried earlier than it wants.
-- **The cache does not revalidate** (no ETag / If-Modified-Since); freshness is
-  a TTL. Redirect responses are not cached.
+- **The cache revalidates only what the server lets it**: an expired entry is
+  checked with `ETag` / `Last-Modified` when the response had one, otherwise it
+  is downloaded again. `Cache-Control` and `Expires` are not read; freshness is
+  the TTL. Redirect responses are not cached.
 - **HTTP/1.1 only**, and proxy settings are whatever `httpx` picks up from the
   environment.
 - **Platform coverage.** Only run against the bundled local fixture site, never
@@ -525,9 +676,7 @@ on Ubuntu and Windows with Python 3.11 and 3.14 on every push.
 
 Ideas, in rough order of usefulness; none of them is implemented:
 
-- Streaming output so memory use does not grow with the crawl.
-- Conditional requests (ETag / Last-Modified) for cache revalidation.
-- Sitemap-based start URLs.
+- Compressed sitemaps (`.xml.gz`).
 - XPath and JSON-in-`<script>` extractors next to CSS selectors.
 - An optional `selectolax` backend for large pages.
 
