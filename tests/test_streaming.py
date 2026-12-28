@@ -219,6 +219,16 @@ def test_a_crash_is_handled_like_an_interruption(site: Site, make_recipe: MakeRe
     assert run_recipe(recipe, resume=True).item_count == 11
 
 
+def test_an_interruption_before_the_first_page_leaves_nothing_behind(site: Site, make_recipe: MakeRecipe,
+                                                                    tmp_path: Path) -> None:
+    recipe = make_recipe([site.url("/index.html")], output={"path": str(tmp_path / "items.jsonl")})
+    with pytest.raises(KeyboardInterrupt):
+        run_recipe(recipe, report=interrupt_at("/index.html"), report_path=tmp_path / "run.json")
+    assert leftovers(tmp_path) == []
+    report = json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))
+    assert (report["status"], report["output"]["partial_path"], report["totals"]["items"]) == ("interrupted", None, 0)
+
+
 def test_keep_items_false_does_not_collect_the_items(site: Site, make_recipe: MakeRecipe) -> None:
     result = run_recipe(make_recipe([site.url("/index.html")]), keep_items=False)
     assert (result.items, result.item_count) == ([], 11)

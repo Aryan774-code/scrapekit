@@ -375,8 +375,10 @@ def run_recipe(
     except BaseException as exc:  # Ctrl+C included: keep what was written and say so in the report
         stream.close()
         result.interrupted = True
-        if stream.part_path.is_file():
+        if stream.has_leftovers():
             result.partial_path = stream.part_path
+        else:  # stopped before anything was written: there is nothing to continue from
+            stream.discard()
         if report_path is not None:
             try:
                 write_report(recipe, result, report_path)
