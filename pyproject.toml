@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scrapekit"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A polite, config-driven web scraping toolkit: YAML recipes, robots.txt, per-host rate limits, retries, disk cache, CSV/JSONL output."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,8 +13,16 @@ license-files = ["LICENSE"]
 authors = [{ name = "Aryan774-code" }]
 keywords = ["scraping", "crawler", "httpx", "asyncio", "robots.txt"]
 classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Internet :: WWW/HTTP",
+    "Typing :: Typed",
     "Operating System :: OS Independent",
     "Framework :: AsyncIO",
 ]
@@ -25,14 +33,47 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "types-PyYAML>=6",
+    "build>=1.2",
+    "twine>=5",
+]
+
+[project.urls]
+Homepage = "https://github.com/Aryan774-code/scrapekit"
+Repository = "https://github.com/Aryan774-code/scrapekit"
+Issues = "https://github.com/Aryan774-code/scrapekit/issues"
+Changelog = "https://github.com/Aryan774-code/scrapekit/blob/main/CHANGELOG.md"
 
 [project.scripts]
 scrapekit = "scrapekit.cli:main"
 
+[tool.setuptools.dynamic]
+version = { attr = "scrapekit._version.__version__" }
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+scrapekit = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# ruff's default rule set, written out so that a configuration elsewhere on the machine cannot change it
+select = ["E4", "E7", "E9", "F"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src"]

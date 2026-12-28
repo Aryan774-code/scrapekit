@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import csv
 import json
+import subprocess
+import sys
 import urllib.request
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
 
 from conftest import EXAMPLES, SITE_DIR, Site
+from scrapekit import __version__
 from scrapekit.cli import main, parse_vars
 from scrapekit.devserver import serve_directory
 from scrapekit.errors import ScrapekitError
@@ -27,6 +31,12 @@ def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Run in a temporary directory so the recipes' relative cache/output paths land there."""
     monkeypatch.chdir(tmp_path)
     return tmp_path
+
+
+def test_the_package_runs_as_a_module_and_knows_one_version() -> None:
+    done = subprocess.run([sys.executable, "-m", "scrapekit", "--version"], capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout.strip()) == (0, f"scrapekit {__version__}")
+    assert version("scrapekit") == __version__  # pyproject.toml reads the same attribute
 
 
 def test_parse_vars() -> None:
