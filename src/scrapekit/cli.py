@@ -10,18 +10,20 @@ import logging
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 
 from scrapekit import __version__
 from scrapekit.cache import DiskCache
 from scrapekit.detail import DetailFollower
 from scrapekit.devserver import base_url, make_server
-from scrapekit.engine import run_recipe
+from scrapekit.engine import run_recipe, seed_urls
 from scrapekit.errors import FetchError, RobotsDisallowed, ScrapekitError
 from scrapekit.extract import extract_rows, find_next_url, parse_html
 from scrapekit.fetcher import Fetcher
-from scrapekit.recipe import OUTPUT_FORMATS, FieldSpec, Recipe, load_recipe
+from scrapekit.recipe import MAX_PAGES, OUTPUT_FORMATS, FieldSpec, Recipe, load_recipe
 from scrapekit.robots import product_token
 from scrapekit.urls import normalize_url
+from scrapekit.writers import part_path_for
 
 EXIT_OK = 0
 EXIT_PAGE_ERRORS = 1
@@ -63,6 +65,10 @@ def _print_recipe(recipe: Recipe, path: str) -> None:
     print(f"  start URLs:  {len(recipe.start_urls)}")
     for url in recipe.start_urls:
         print(f"    {url}")
+    for sitemap in recipe.sitemaps:
+        only = f"only URLs matching '{sitemap.match}', " if sitemap.match else ""
+        print(f"  sitemap:     the sitemaps named in the robots.txt of {sitemap.site} "
+              f"({only}at most {sitemap.limit} URL(s))")
     print(f"  user agent:  {recipe.user_agent}")
     if not product_token(recipe.user_agent):
         print("  warning:     user_agent has no product token (it should start with a name made of letters, '-' or "
@@ -91,7 +97,8 @@ def _print_recipe(recipe: Recipe, path: str) -> None:
         step = f" in steps of {pagination.step}" if pagination.step != 1 else ""
         print(f"  pagination:  '{pagination.template}' from {pagination.start} {end}{step}, "
               f"at most {pagination.max_pages} page(s) per start URL")
-        print(f"    first page: {pagination.template_url(recipe.start_urls[0], 0)}")
+        if recipe.start_urls:
+            print(f"    first page: {pagination.template_url(recipe.start_urls[0], 0)}")
     else:
         print("  pagination:  none")
     print(f"  output:      {recipe.output.path} ({recipe.output.format})")
@@ -100,10 +107,17 @@ def _print_recipe(recipe: Recipe, path: str) -> None:
 async def _probe(recipe: Recipe) -> int:
     """Fetch the first page (and the first item's detail page) and report what the selectors match."""
     pagination = recipe.pagination
-    url = pagination.template_url(recipe.start_urls[0], 0) or normalize_url(recipe.start_urls[0])
     cache = DiskCache(recipe.cache.dir, ttl=recipe.cache.ttl) if recipe.cache.enabled else None
     async with Fetcher(user_agent=recipe.user_agent, request=recipe.request, cache=cache,
                        allowed_hosts=recipe.allowed_hosts) as fetcher:
+        start_url = recipe.start_urls[0] if recipe.start_urls else None
+        if start_url is None:  # a recipe that only has sitemap entries: read them to find a first page
+            seeds, _ = await seed_urls(fetcher, recipe, lambda line: print(f"  probe:     {line}"))
+            if not seeds:
+                print("  probe:       the sitemaps gave no start URL")
+                return EXIT_PAGE_ERRORS
+            start_url = seeds[0]
+        url = pagination.template_url(start_url, 0) or normalize_url(start_url)
         try:
             page = await fetcher.fetch(url)
         except RobotsDisallowed as exc:
@@ -130,7 +144,7 @@ async def _probe(recipe: Recipe) -> int:
                 item = batch.items[0] if batch.items else item
             print(f"    first item: {json.dumps(item, ensure_ascii=False)}")
         if pagination.next or pagination.template:
-            following = (pagination.template_url(recipe.start_urls[0], 1) if pagination.template
+            following = (pagination.template_url(start_url, 1) if pagination.template
                          else find_next_url(soup, pagination.next, page.url))
             print(f"    next page:  {following or 'not found'}")
     return EXIT_OK if rows else EXIT_PAGE_ERRORS
@@ -157,24 +171,37 @@ def cmd_run(args: argparse.Namespace) -> int:
             output_format = suffix if suffix in OUTPUT_FORMATS else output_format
         recipe = replace(recipe, output=replace(output, path=path, format=output_format))
     if args.max_pages is not None:
-        if args.max_pages < 1:
-            raise ScrapekitError("--max-pages must be at least 1")
+        if not 1 <= args.max_pages <= MAX_PAGES:
+            raise ScrapekitError(f"--max-pages must be between 1 and {MAX_PAGES}")
         recipe = replace(recipe, pagination=replace(recipe.pagination, max_pages=args.max_pages))
 
     count = len(recipe.start_urls)
-    print(f"Recipe: {recipe.name} ({count} start URL{'s' if count != 1 else ''}, "
-          f"{recipe.request.rate_limit:g} request(s)/s per host)")
-    result = run_recipe(recipe, use_cache=not args.no_cache, refresh=args.refresh,
-                        report=None if args.quiet else print, report_path=args.report)
+    sitemaps = f" + {len(recipe.sitemaps)} sitemap source{'s' if len(recipe.sitemaps) != 1 else ''}"
+    print(f"Recipe: {recipe.name} ({count} start URL{'s' if count != 1 else ''}"
+          f"{sitemaps if recipe.sitemaps else ''}, {recipe.request.rate_limit:g} request(s)/s per host)")
+    try:
+        result = run_recipe(recipe, use_cache=not args.no_cache, refresh=args.refresh,
+                            report=None if args.quiet else print, report_path=args.report,
+                            resume=args.resume, keep_items=False)
+    except KeyboardInterrupt:
+        partial = part_path_for(Path(recipe.output.path))
+        if partial.is_file():
+            print(f"The items of the pages completed so far are in {partial}; "
+                  "run the same command with --resume to continue.", file=sys.stderr)
+        if args.report:
+            print(f"Wrote {args.report} (run report, status: interrupted)", file=sys.stderr)
+        raise
 
     stats = result.stats
     listing = [page for page in result.pages if page.outcome == "ok" and page.kind == "page"]
-    print(f"Done: {len(result.items)} item(s) from {len(listing)} page(s) in {result.duration:.2f}s")
+    resumed = f" ({result.resumed_items} of them from the interrupted run)" if result.resumed_items else ""
+    print(f"Done: {result.item_count} item(s){resumed} from {len(listing)} page(s) in {result.duration:.2f}s")
     if recipe.detail:
         print(f"  detail pages: {len(result.fetched) - len(listing)}, "
               f"items kept without detail fields: {len(result.detail_problems)}")
-    print(f"  requests: {stats.requests} page + {stats.robots_requests} robots.txt, cache hits: {stats.cache_hits}, "
-          f"retries: {stats.retries}")
+    revalidated = f" ({stats.revalidated} revalidated)" if stats.revalidated else ""
+    print(f"  requests: {stats.requests} page + {stats.robots_requests} robots.txt, "
+          f"cache hits: {stats.cache_hits}{revalidated}, retries: {stats.retries}")
     print(f"  blocked by robots.txt: {len(result.blocked)}, errors: {len(result.errors)}, "
           f"items dropped (missing required field): {result.dropped}")
     if result.output_path is None:
@@ -224,6 +251,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--no-cache", action="store_true", help="neither read nor write the response cache")
     run.add_argument("--refresh", action="store_true", help="ignore cached responses but store fresh ones")
     run.add_argument("--report", metavar="PATH", help="also write a JSON report about every URL of the run")
+    run.add_argument("--resume", action="store_true",
+                     help="continue an interrupted run from its partial output (<output>.part) instead of "
+                          "starting over")
     run.add_argument("-q", "--quiet", action="store_true", help="do not print one line per page")
     run.set_defaults(handler=cmd_run)
 

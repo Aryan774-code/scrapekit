@@ -10,6 +10,7 @@ from typing import Any
 
 from scrapekit.recipe import Recipe
 from scrapekit.results import CrawlResult
+from scrapekit.writers import write_atomically
 
 
 def build_report(recipe: Recipe, result: CrawlResult) -> dict[str, Any]:
@@ -19,14 +20,17 @@ def build_report(recipe: Recipe, result: CrawlResult) -> dict[str, Any]:
     stats = result.stats
     return {
         "recipe": recipe.name,
+        "status": "interrupted" if result.interrupted else "complete",
         "started_at": result.started_at.isoformat(timespec="seconds") if result.started_at else None,
         "duration_seconds": round(result.duration, 3),
         "output": {
             "path": str(result.output_path) if result.output_path else None,
             "format": recipe.output.format,
+            "partial_path": str(result.partial_path) if result.partial_path else None,
         },
         "totals": {
-            "items": len(result.items),
+            "items": result.item_count,
+            "items_resumed": result.resumed_items,
             "items_dropped": result.dropped,
             "items_without_detail": len(result.detail_problems),
             "urls": len(pages),
@@ -43,7 +47,6 @@ def build_report(recipe: Recipe, result: CrawlResult) -> dict[str, Any]:
 
 
 def write_report(recipe: Recipe, result: CrawlResult, path: Path) -> None:
-    """Write the run report to ``path``."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Write the run report to ``path`` (atomically: an existing report is replaced in one step)."""
     text = json.dumps(build_report(recipe, result), indent=2, ensure_ascii=False)
-    path.write_text(text + "\n", encoding="utf-8", newline="\n")
+    write_atomically(path, [(text + "\n").encode("utf-8")])

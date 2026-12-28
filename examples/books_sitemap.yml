@@ -1,0 +1,41 @@
+# Take the start URLs from the site's sitemap instead of listing them.
+#
+#   scrapekit serve examples/site          (in another terminal, on the default port 8765)
+#   scrapekit check examples/books_sitemap.yml --probe
+#   scrapekit run examples/books_sitemap.yml
+#
+# robots.txt of the fixture site names one sitemap; it lists the three
+# catalogue pages and the twelve book pages. Only the book pages are wanted
+# here, so `match` keeps the URLs whose path fits "/books/*".
+
+name: books_sitemap
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+start_urls:
+  - sitemap: ${base_url}/          # any URL of the site; its robots.txt is read
+    match: "/books/*"              # optional: * and ? wildcards on the path and query
+    limit: 50                      # optional: at most this many URLs (default 500)
+
+user_agent: scrapekit-example/0.1 (local fixture demo)
+
+request:
+  rate_limit: 4
+  concurrency: 2
+
+items:
+  selector: article.book-detail    # every book page is one item
+  fields:
+    sku:
+      attr: data-sku
+    title: h2
+    author:
+      selector: .author
+      regex: 'by (.+)'
+    blurb: .blurb
+
+output:
+  format: jsonl
+  path: out/books_sitemap.jsonl
+  include_source: true

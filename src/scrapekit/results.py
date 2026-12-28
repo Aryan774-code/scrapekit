@@ -19,7 +19,7 @@ class PageResult:
     items: int = 0
     from_cache: bool = False
     detail: str = ""
-    kind: str = "page"  # "page" for listing pages, "detail" for detail pages
+    kind: str = "page"  # "page" for listing pages, "detail" for detail pages, "sitemap" for sitemap files
 
 
 @dataclass(frozen=True)
@@ -45,14 +45,20 @@ class CrawlResult:
     detail_problems: list[DetailProblem] = field(default_factory=list)
     urls: list[UrlRecord] = field(default_factory=list)  # every URL looked at, in the order they were finished
     started_at: datetime | None = None
+    #: Items in the output. ``items`` can be shorter: ``run_recipe(keep_items=False)`` leaves it empty, and a
+    #: resumed run only holds the items it added itself.
+    item_count: int = 0
+    resumed_items: int = 0  # how many of ``item_count`` were already in the part file of an interrupted run
+    interrupted: bool = False  # the crawl was stopped before it finished
+    partial_path: Path | None = None  # where the items of an interrupted run are
 
     def _urls(self, outcome: str) -> list[str]:
         return [page.url for page in self.pages if page.outcome == outcome]
 
     @property
     def fetched(self) -> list[str]:
-        """URLs that were fetched (or served from cache) and parsed, including detail pages."""
-        return self._urls("ok")
+        """Pages that were fetched (or served from cache) and parsed, including detail pages."""
+        return [page.url for page in self.pages if page.outcome == "ok" and page.kind != "sitemap"]
 
     @property
     def blocked(self) -> list[str]:

@@ -139,7 +139,7 @@ def test_run_overrides(site: Site, workdir: Path, capsys: pytest.CaptureFixture[
     assert not (workdir / ".scrapekit-cache").exists()
 
     assert run_cli("run", BOOKS, "--var", f"base_url={site.base_url}", "--max-pages", "0") == 2
-    assert "--max-pages must be at least 1" in capsys.readouterr().err
+    assert "--max-pages must be between 1 and 100000" in capsys.readouterr().err
 
 
 def test_run_exits_with_1_when_a_page_fails(site: Site, workdir: Path, capsys: pytest.CaptureFixture[str]) -> None:

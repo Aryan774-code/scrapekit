@@ -3,3 +3,7 @@
 
 User-agent: *
 Disallow: /private/
+
+# Where the pages are listed. `start_urls: [{sitemap: ...}]` in a recipe reads this
+# (see examples/books_sitemap.yml). The URL assumes the default port of `scrapekit serve`.
+Sitemap: http://127.0.0.1:8765/sitemap.xml

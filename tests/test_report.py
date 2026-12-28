@@ -57,7 +57,7 @@ def test_report_lists_every_url_with_its_outcome(site: Site, make_recipe: MakeRe
     assert totals["items_without_detail"] == len(report["detail_problems"]) == 2
     assert report["detail_problems"][0]["reason"] == "disallowed by robots.txt"
     assert report["recipe"] == "test" and report["started_at"].endswith("+00:00")
-    assert report["output"] == {"path": str(tmp_path / "out" / "items.csv"), "format": "csv"}
+    assert report["output"] == {"path": str(tmp_path / "out" / "items.csv"), "format": "csv", "partial_path": None}
 
 
 def test_report_shows_cache_hits(site: Site, make_recipe: MakeRecipe, tmp_path: Path) -> None:
