@@ -1,0 +1,41 @@
+# A second recipe for the same fixture site: JSON Lines output, two start
+# URLs, and one of them is disallowed by the site's robots.txt.
+#
+#   scrapekit serve examples/site          (in another terminal)
+#   scrapekit run examples/catalogue_jsonl.yml
+#
+# The staff page is reported as "blocked" and is never requested.
+
+name: catalogue_jsonl
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+start_urls:
+  - ${base_url}/index.html
+  - ${base_url}/private/staff-picks.html     # Disallow: /private/ in robots.txt
+
+user_agent: scrapekit-example/0.1 (local fixture demo)
+
+request:
+  rate_limit: 4
+  concurrency: 2
+
+items:
+  selector: article.book
+  fields:
+    title: h2 a
+    tags:
+      selector: .tag
+      many: true                   # stays a real list in JSON Lines
+    available:
+      selector: .stock.in-stock    # absent for sold-out books -> default
+      default: Out of stock
+
+pagination:
+  next: a.next
+  max_pages: 2                     # stop after two of the three pages
+
+output:
+  path: out/catalogue.jsonl        # format inferred from the extension
+  include_source: true             # adds a source_url column

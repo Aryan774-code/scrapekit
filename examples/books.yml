@@ -1,0 +1,69 @@
+# Scrape the bundled fixture catalogue (examples/site) into a CSV file.
+#
+# Terminal 1:  scrapekit serve examples/site
+# Terminal 2:  scrapekit check examples/books.yml --probe
+#              scrapekit run examples/books.yml
+#
+# The site is served on 127.0.0.1 only. Point a recipe at a real website only
+# if its robots.txt and terms of service allow it (see the README).
+
+name: books
+description: Three catalogue pages of the fictional "Paper Lantern Books" fixture site.
+
+vars:
+  base_url: http://127.0.0.1:8765     # override with --var base_url=...
+
+start_urls:
+  - ${base_url}/index.html
+
+# Identify yourself honestly; for a real site include a way to contact you.
+user_agent: scrapekit-example/0.1 (local fixture demo)
+
+request:
+  rate_limit: 2        # at most 2 requests per second per host
+  concurrency: 2
+  timeout: 10
+  retries: 2
+  backoff: 0.5
+
+cache:
+  enabled: true
+  dir: .scrapekit-cache
+  ttl: 3600            # seconds
+
+items:
+  selector: article.book
+  fields:
+    sku:
+      attr: data-sku               # no selector: read from the item element itself
+    title: h2 a                    # shorthand for {selector: "h2 a"}
+    author: .author .name
+    price:
+      selector: .price
+      regex: '(\d+\.\d{2})'
+      type: float
+      required: true               # items without a price are dropped
+    in_stock:
+      selector: .stock
+      regex: '\((\d+)\)'
+      type: int
+      default: 0
+    rating:
+      selector: .rating
+      attr: data-rating
+      type: int
+    tags:
+      selector: .tags .tag
+      many: true
+    url:
+      selector: h2 a
+      attr: href
+      absolute: true
+
+pagination:
+  next: a.next
+  max_pages: 10
+
+output:
+  format: csv
+  path: out/books.csv
