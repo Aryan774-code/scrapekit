@@ -1,0 +1,42 @@
+"""Exception types raised by scrapekit."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+
+class ScrapekitError(Exception):
+    """Base class for every error scrapekit raises on purpose."""
+
+
+class RecipeError(ScrapekitError):
+    """A recipe file is invalid. Collects every problem found in one pass."""
+
+    def __init__(self, problems: Sequence[str] | str, source: str | None = None) -> None:
+        self.problems: list[str] = [problems] if isinstance(problems, str) else list(problems)
+        self.source = source
+        prefix = f"{source}: " if source else ""
+        if len(self.problems) == 1:
+            message = f"{prefix}{self.problems[0]}"
+        else:
+            listing = "\n".join(f"  - {problem}" for problem in self.problems)
+            message = f"{prefix}{len(self.problems)} problems found\n{listing}"
+        super().__init__(message)
+
+
+class FetchError(ScrapekitError):
+    """A page could not be fetched (network failure or an HTTP error status)."""
+
+    def __init__(self, url: str, reason: str, status: int | None = None) -> None:
+        self.url = url
+        self.reason = reason
+        self.status = status
+        super().__init__(f"{url}: {reason}")
+
+
+class RobotsDisallowed(ScrapekitError):
+    """The site's robots.txt does not allow fetching this URL."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        super().__init__(f"{url}: disallowed by robots.txt")
