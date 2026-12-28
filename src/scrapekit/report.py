@@ -35,6 +35,7 @@ def build_report(recipe: Recipe, result: CrawlResult) -> dict[str, Any]:
             "robots_requests": stats.robots_requests,
             "retries": stats.retries,
             "cache_hits": stats.cache_hits,
+            "revalidated": stats.revalidated,
         },
         "urls": [{**asdict(record), "seconds": round(record.seconds, 4)} for record in result.urls],
         "detail_problems": [asdict(problem) for problem in result.detail_problems],

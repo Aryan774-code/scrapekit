@@ -7,6 +7,7 @@ bad regular expressions and non-HTTP URLs are all reported by
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,18 +18,33 @@ import soupsieve
 import yaml
 
 from scrapekit.errors import RecipeError
-from scrapekit.urls import host_of, normalize_url
+from scrapekit.urls import host_of, normalize_url, redact_url
 
 FIELD_TYPES = ("str", "int", "float")
 OUTPUT_FORMATS = ("csv", "jsonl")
-DEFAULT_USER_AGENT = "scrapekit/0.1"
+DEFAULT_USER_AGENT = "scrapekit/0.2"
+
+# Upper bounds. A recipe is a file somebody may have copied from elsewhere: a
+# typo such as ``retries: 1000000`` should be an error, not a week-long run.
+MAX_RATE_LIMIT = 1000.0
+MAX_CONCURRENCY = 64
+MAX_TIMEOUT = 600.0
+MAX_RETRIES = 10
+MAX_BACKOFF = 60.0
+MAX_BYTES_LIMIT = 1024 * 1024 * 1024
+MAX_CRAWL_DELAY_LIMIT = 3600.0
+MAX_TTL = 10 * 365 * 86400.0
+MAX_PAGES = 100_000
+MAX_PAGE_NUMBER = 10**9
+MAX_SITEMAP_URLS = 100_000
 
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _RECIPE_KEYS = {"name", "description", "vars", "start_urls", "user_agent", "allowed_hosts", "request", "cache",
                 "items", "detail", "pagination", "output"}
-_REQUEST_KEYS = {"rate_limit", "concurrency", "timeout", "retries", "backoff", "max_bytes"}
+_REQUEST_KEYS = {"rate_limit", "concurrency", "timeout", "retries", "backoff", "max_bytes", "max_crawl_delay"}
+_SITEMAP_KEYS = {"sitemap", "match", "limit"}
 _CACHE_KEYS = {"enabled", "dir", "ttl"}
 _ITEMS_KEYS = {"selector", "fields"}
 _FIELD_KEYS = {"selector", "attr", "many", "regex", "type", "default", "required", "absolute"}
@@ -67,6 +83,7 @@ class RequestSpec:
     retries: int = 2
     backoff: float = 0.5  # first retry delay in seconds; doubles each retry
     max_bytes: int | None = 10 * 1024 * 1024  # largest page body accepted, decompressed; None = no limit
+    max_crawl_delay: float = 60.0  # a host whose robots.txt asks for a longer Crawl-delay is skipped
 
 
 @dataclass(frozen=True)
@@ -119,6 +136,20 @@ class DetailSpec:
 
 
 @dataclass(frozen=True)
+class SitemapSpec:
+    """Start URLs taken from the sitemaps that a site's robots.txt lists.
+
+    ``site`` is any URL on the site; the ``Sitemap:`` lines of its robots.txt
+    are read. ``match`` is an optional shell-style pattern (``*`` and ``?``) for
+    the path and query of the URLs to keep, and ``limit`` caps their number.
+    """
+
+    site: str
+    match: str | None = None
+    limit: int = 500
+
+
+@dataclass(frozen=True)
 class OutputSpec:
     """Where and how items are written."""
 
@@ -144,6 +175,7 @@ class Recipe:
     output: OutputSpec = field(default_factory=OutputSpec)
     description: str = ""
     detail: DetailSpec | None = None
+    sitemaps: tuple[SitemapSpec, ...] = ()
 
     @property
     def field_names(self) -> list[str]:
@@ -214,7 +246,7 @@ def parse_recipe(
         problems.append("'name' must be a string")
         name = str(name)
 
-    start_urls = _parse_start_urls(data.get("start_urls"), problems)
+    start_urls, sitemaps = _parse_start_urls(data.get("start_urls"), problems)
     user_agent = data.get("user_agent", DEFAULT_USER_AGENT)
     if not isinstance(user_agent, str) or not user_agent.strip():
         problems.append("'user_agent' must be a non-empty string")
@@ -227,14 +259,14 @@ def parse_recipe(
         problems.append("'allowed_hosts' must be a list of host names (host or host:port)")
         hosts_raw = []
     allowed_hosts = frozenset(name for host in hosts_raw for name in _host_names(host)) | frozenset(
-        host_of(normalize_url(url)) for url in start_urls
+        host_of(normalize_url(url)) for url in (*start_urls, *(spec.site for spec in sitemaps))
     )
 
     request = _parse_request(data.get("request"), problems)
     cache = _parse_cache(data.get("cache"), problems)
     item_selector, fields = _parse_items(data.get("items"), problems)
     detail = _parse_detail(data.get("detail"), problems)
-    pagination = _parse_pagination(data.get("pagination"), start_urls, problems)
+    pagination = _parse_pagination(data.get("pagination"), start_urls, allowed_hosts, problems)
     output = _parse_output(data.get("output"), name, problems)
     _check_field_collisions(fields, detail, output, problems)
 
@@ -253,6 +285,7 @@ def parse_recipe(
         output=output,
         description=str(data.get("description") or ""),
         detail=detail,
+        sitemaps=tuple(sitemaps),
     )
 
 
@@ -276,15 +309,16 @@ def _section(value: Any, allowed: set[str], label: str, problems: list[str]) -> 
 
 
 def _number(section: dict[str, Any], key: str, default: Any, label: str, problems: list[str], *,
-            minimum: float, exclusive: bool = False, integer: bool = False) -> Any:
+            minimum: float, maximum: float, exclusive: bool = False, integer: bool = False) -> Any:
+    """Read a number between ``minimum`` and ``maximum``. Infinity and NaN are never accepted."""
     value = section.get(key, default)
     valid = not isinstance(value, bool) and isinstance(value, int if integer else (int, float))
     if valid:
-        valid = value > minimum if exclusive else value >= minimum
+        valid = math.isfinite(value) and (value > minimum if exclusive else value >= minimum) and value <= maximum
     if not valid:
         kind = "an integer" if integer else "a number"
         bound = f"> {minimum:g}" if exclusive else f">= {minimum:g}"
-        problems.append(f"{label}.{key} must be {kind} {bound}")
+        problems.append(f"{label}.{key} must be {kind} {bound} and <= {maximum:g}")
         return default
     return value
 
@@ -320,22 +354,54 @@ def _host_names(host: str) -> set[str]:
     return names
 
 
-def _parse_start_urls(value: Any, problems: list[str]) -> list[str]:
-    if isinstance(value, str):
+def _parse_start_urls(value: Any, problems: list[str]) -> tuple[list[str], list[SitemapSpec]]:
+    """Return the literal start URLs and the ``{sitemap: ...}`` entries."""
+    if isinstance(value, (str, dict)):
         value = [value]
     if not isinstance(value, list) or not value:
         problems.append("'start_urls' must be a non-empty list of URLs")
-        return []
+        return [], []
     urls: list[str] = []
+    sitemaps: list[SitemapSpec] = []
     for url in value:
+        if isinstance(url, dict):
+            spec = _parse_sitemap(url, problems)
+            if spec is not None and spec not in sitemaps:
+                sitemaps.append(spec)
+            continue
         try:
             normalize_url(url if isinstance(url, str) else "")
-        except ValueError:
-            problems.append(f"start_urls: {url!r} is not an absolute http(s) URL")
+        except ValueError as exc:
+            shown = redact_url(repr(url))  # never echo a password back, not even in an error
+            if "credentials" in str(exc):
+                problems.append(f"start_urls: {shown} contains credentials; URLs of the form "
+                                "user:password@host are not supported")
+            else:
+                problems.append(f"start_urls: {shown} is not an absolute http(s) URL")
         else:
             if url not in urls:
                 urls.append(url)
-    return urls
+    return urls, sitemaps
+
+
+def _parse_sitemap(entry: dict[Any, Any], problems: list[str]) -> SitemapSpec | None:
+    """Validate a ``{sitemap: URL, match: PATTERN, limit: N}`` entry of ``start_urls``."""
+    before = len(problems)
+    _unknown_keys(entry, _SITEMAP_KEYS, "start_urls sitemap entry", problems)
+    site = entry.get("sitemap")
+    try:
+        site = normalize_url(site if isinstance(site, str) else "")
+    except ValueError:
+        problems.append(f"start_urls: sitemap {redact_url(repr(site))} must be an absolute http(s) URL of the site "
+                        "whose robots.txt lists the sitemaps")
+    match = entry.get("match")
+    if match is not None and (not isinstance(match, str) or not match):
+        problems.append("start_urls: sitemap 'match' must be a pattern such as '/books/*'")
+    limit = _number(entry, "limit", SitemapSpec.limit, "start_urls sitemap", problems,
+                    minimum=1, maximum=MAX_SITEMAP_URLS, integer=True)
+    if len(problems) > before:
+        return None
+    return SitemapSpec(site=str(site), match=match, limit=limit)
 
 
 def _parse_request(value: Any, problems: list[str]) -> RequestSpec:
@@ -343,16 +409,22 @@ def _parse_request(value: Any, problems: list[str]) -> RequestSpec:
     defaults = RequestSpec()
     max_bytes: int | None = None
     if section.get("max_bytes", defaults.max_bytes) is not None:
-        max_bytes = _number(section, "max_bytes", defaults.max_bytes, "request", problems, minimum=1, integer=True)
+        max_bytes = _number(section, "max_bytes", defaults.max_bytes, "request", problems,
+                            minimum=1, maximum=MAX_BYTES_LIMIT, integer=True)
     return RequestSpec(
         rate_limit=float(_number(section, "rate_limit", defaults.rate_limit, "request", problems,
-                                 minimum=0, exclusive=True)),
+                                 minimum=0, maximum=MAX_RATE_LIMIT, exclusive=True)),
         concurrency=_number(section, "concurrency", defaults.concurrency, "request", problems,
-                            minimum=1, integer=True),
-        timeout=float(_number(section, "timeout", defaults.timeout, "request", problems, minimum=0, exclusive=True)),
-        retries=_number(section, "retries", defaults.retries, "request", problems, minimum=0, integer=True),
-        backoff=float(_number(section, "backoff", defaults.backoff, "request", problems, minimum=0)),
+                            minimum=1, maximum=MAX_CONCURRENCY, integer=True),
+        timeout=float(_number(section, "timeout", defaults.timeout, "request", problems,
+                              minimum=0, maximum=MAX_TIMEOUT, exclusive=True)),
+        retries=_number(section, "retries", defaults.retries, "request", problems,
+                        minimum=0, maximum=MAX_RETRIES, integer=True),
+        backoff=float(_number(section, "backoff", defaults.backoff, "request", problems,
+                              minimum=0, maximum=MAX_BACKOFF)),
         max_bytes=max_bytes,
+        max_crawl_delay=float(_number(section, "max_crawl_delay", defaults.max_crawl_delay, "request", problems,
+                                      minimum=0, maximum=MAX_CRAWL_DELAY_LIMIT)),
     )
 
 
@@ -366,7 +438,7 @@ def _parse_cache(value: Any, problems: list[str]) -> CacheSpec:
     ttl: float | None = defaults.ttl
     if "ttl" in section:
         ttl = None if section["ttl"] is None else float(
-            _number(section, "ttl", defaults.ttl, "cache", problems, minimum=0)
+            _number(section, "ttl", defaults.ttl, "cache", problems, minimum=0, maximum=MAX_TTL)
         )
     return CacheSpec(enabled=_boolean(section, "enabled", defaults.enabled, "cache", problems), dir=directory, ttl=ttl)
 
@@ -464,7 +536,8 @@ def _parse_field(name: Any, spec: Any, section: str, problems: list[str]) -> Fie
                      default=spec.get("default"), required=required, absolute=absolute)
 
 
-def _parse_pagination(value: Any, start_urls: list[str], problems: list[str]) -> PaginationSpec:
+def _parse_pagination(value: Any, start_urls: list[str], allowed_hosts: frozenset[str],
+                      problems: list[str]) -> PaginationSpec:
     section = _section(value, _PAGINATION_KEYS, "pagination", problems)
     defaults = PaginationSpec()
     next_selector = section.get("next")
@@ -473,7 +546,8 @@ def _parse_pagination(value: Any, start_urls: list[str], problems: list[str]) ->
         if error:
             problems.append(f"pagination.next {error}")
             next_selector = None
-    max_pages = _number(section, "max_pages", defaults.max_pages, "pagination", problems, minimum=1, integer=True)
+    max_pages = _number(section, "max_pages", defaults.max_pages, "pagination", problems,
+                        minimum=1, maximum=MAX_PAGES, integer=True)
     if section.get("template") is None:
         for key in ("start", "stop", "step"):
             if key in section:
@@ -483,18 +557,25 @@ def _parse_pagination(value: Any, start_urls: list[str], problems: list[str]) ->
     template = section["template"]
     if section.get("next") is not None:
         problems.append("pagination.next and pagination.template are alternatives; use one of them")
-    start = _number(section, "start", defaults.start, "pagination", problems, minimum=0, integer=True)
-    step = _number(section, "step", defaults.step, "pagination", problems, minimum=1, integer=True)
+    start = _number(section, "start", defaults.start, "pagination", problems,
+                    minimum=0, maximum=MAX_PAGE_NUMBER, integer=True)
+    step = _number(section, "step", defaults.step, "pagination", problems,
+                   minimum=1, maximum=MAX_PAGE_NUMBER, integer=True)
     stop: int | None = None
     if section.get("stop") is not None:
-        stop = _number(section, "stop", start, "pagination", problems, minimum=start, integer=True)
+        stop = _number(section, "stop", start, "pagination", problems,
+                       minimum=start, maximum=MAX_PAGE_NUMBER, integer=True)
     spec = PaginationSpec(next=next_selector, max_pages=max_pages, template=template, start=start, stop=stop, step=step)
     if not isinstance(template, str) or "{n}" not in template:
         problems.append("pagination.template must be a URL containing '{n}', for example '?page={n}'")
         return defaults
     try:
         for url in start_urls:
-            spec.template_url(url, 0)
+            first = spec.template_url(url, 0)
+            if first is not None and host_of(first) not in allowed_hosts:
+                problems.append(f"pagination.template leads to {host_of(first)}, which is not the host of a start "
+                                "URL and not in allowed_hosts")
+                break
     except ValueError as exc:
         problems.append(f"pagination.template does not give an http(s) URL ({exc})")
     return spec

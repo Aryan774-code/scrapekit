@@ -21,7 +21,7 @@ from scrapekit.extract import Row, base_url_of, extract_fields, parse_html
 from scrapekit.fetcher import Fetcher
 from scrapekit.recipe import DetailSpec, Recipe
 from scrapekit.results import DetailProblem, PageResult
-from scrapekit.urls import host_of, normalize_url
+from scrapekit.urls import host_of, normalize_url, redact_url
 
 
 @dataclass
@@ -74,7 +74,8 @@ class DetailFollower:
                 batch.dropped += 1
                 continue
             if values is None:
-                batch.problems.append(DetailProblem(len(batch.items), page_url, row.link, problem or ""))
+                batch.problems.append(DetailProblem(len(batch.items), page_url,
+                                                    redact_url(row.link) if row.link else None, problem or ""))
                 values = {spec.name: None for spec in self._spec.fields}
             batch.items.append({**row.item, **values})
         return batch

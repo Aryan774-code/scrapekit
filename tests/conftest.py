@@ -42,6 +42,7 @@ class Hit:
     time: float
     user_agent: str
     target: str = ""  # path plus query string, exactly as requested
+    headers: dict[str, str] = field(default_factory=dict)  # request headers, names lower-cased
 
 
 @dataclass
@@ -94,7 +95,8 @@ def _handler_for(site: Site) -> type[QuietHandler]:
         def do_GET(self) -> None:  # noqa: N802 - name set by the base class
             path = self.path.split("?", 1)[0]
             with site.lock:
-                site.hits.append(Hit(path, time.monotonic(), self.headers.get("User-Agent", ""), self.path))
+                site.hits.append(Hit(path, time.monotonic(), self.headers.get("User-Agent", ""), self.path,
+                                     {name.lower(): value for name, value in self.headers.items()}))
                 seen = site.count(path)
 
             route = site.routes.get(self.path) or site.routes.get(path)

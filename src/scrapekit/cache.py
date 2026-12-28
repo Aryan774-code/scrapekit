@@ -7,6 +7,11 @@ serve them more than once.
 Each response is one JSON file named after the SHA-256 of its URL, stored in a
 two-character fan-out directory. Only successful (HTTP 200) responses are
 cached, and writes are atomic (temporary file + rename).
+
+The ``ETag`` and ``Last-Modified`` headers of a response are stored with it.
+An entry that is older than the TTL is not thrown away: the fetcher asks the
+server whether it changed (``If-None-Match`` / ``If-Modified-Since``), and a
+``304 Not Modified`` answer makes the entry fresh again without a download.
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ import json
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -29,6 +34,18 @@ class CachedResponse:
     text: str
     content_type: str
     fetched_at: float
+    etag: str = ""
+    last_modified: str = ""
+
+    @property
+    def validators(self) -> dict[str, str]:
+        """Request headers that ask the server "has this changed?"; empty when it gave us nothing to ask with."""
+        headers = {}
+        if self.etag:
+            headers["If-None-Match"] = self.etag
+        if self.last_modified:
+            headers["If-Modified-Since"] = self.last_modified
+        return headers
 
 
 class DiskCache:
@@ -47,6 +64,15 @@ class DiskCache:
 
     def get(self, url: str) -> CachedResponse | None:
         """Return the cached response for ``url``, or ``None`` if absent, expired or corrupt."""
+        cached = self.lookup(url)
+        return cached if cached is not None and self.is_fresh(cached) else None
+
+    def is_fresh(self, cached: CachedResponse) -> bool:
+        """True while an entry is younger than the TTL."""
+        return self.ttl is None or self._clock() - cached.fetched_at <= self.ttl
+
+    def lookup(self, url: str) -> CachedResponse | None:
+        """Like :meth:`get`, but also return an entry that is past its TTL."""
         path = self.path_for(url)
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
@@ -56,16 +82,24 @@ class DiskCache:
                 text=record["text"],
                 content_type=record.get("content_type", ""),
                 fetched_at=float(record["fetched_at"]),
+                etag=storable_header(record.get("etag")),
+                last_modified=storable_header(record.get("last_modified")),
             )
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             return None
         if cached.url != url or not isinstance(cached.text, str):  # hash collision or a tampered file: do not trust it
             return None
-        if self.ttl is not None and self._clock() - cached.fetched_at > self.ttl:
-            return None
         return cached
 
-    def put(self, url: str, status: int, text: str, content_type: str = "") -> Path:
+    def touch(self, cached: CachedResponse) -> CachedResponse:
+        """Mark an entry as fetched just now (the server confirmed it is unchanged)."""
+        fresh = replace(cached, fetched_at=self._clock())
+        self.put(fresh.url, fresh.status, fresh.text, fresh.content_type,
+                 etag=fresh.etag, last_modified=fresh.last_modified)
+        return fresh
+
+    def put(self, url: str, status: int, text: str, content_type: str = "", *,
+            etag: str = "", last_modified: str = "") -> Path:
         """Store a response and return the file it was written to."""
         path = self.path_for(url)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -74,6 +108,8 @@ class DiskCache:
             "status": status,
             "content_type": content_type,
             "fetched_at": self._clock(),
+            "etag": etag,
+            "last_modified": last_modified,
             "text": text,
         }
         temporary = path.with_suffix(f".{os.getpid()}.tmp")
@@ -89,3 +125,10 @@ class DiskCache:
                 path.unlink(missing_ok=True)
                 removed += 1
         return removed
+
+
+def storable_header(value: object) -> str:
+    """A stored validator, if it is something that can be sent back as a header value."""
+    if isinstance(value, str) and value.isascii() and value.isprintable() and len(value) <= 1024:
+        return value
+    return ""

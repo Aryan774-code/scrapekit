@@ -87,9 +87,15 @@ def test_not_found_ends_the_list_unless_the_page_was_promised(site: Site, make_r
 def test_disallowed_and_offsite_template_pages_are_not_requested(site: Site, make_recipe: MakeRecipe) -> None:
     result = run(make_recipe([site.url("/")], pagination=template(template="/private/{n}.html")))
     assert [page.outcome for page in result.pages] == ["blocked"]
-    result = run(make_recipe([site.url("/")], pagination=template(template="http://localhost:1/{n}")))
-    assert [page.outcome for page in result.pages] == ["skipped"]
     assert site.paths() == []
+
+
+def test_a_template_that_leaves_the_allowed_hosts_is_rejected_by_validation(site: Site, make_recipe: MakeRecipe) -> None:
+    with pytest.raises(RecipeError, match="pagination.template leads to localhost:1"):
+        make_recipe([site.url("/")], pagination=template(template="http://localhost:1/{n}"))
+    recipe = make_recipe([site.url("/")], pagination=template(template="http://localhost:1/{n}"),
+                         allowed_hosts=["localhost:1"])
+    assert recipe.pagination.template_url(site.url("/"), 0) == "http://localhost:1/1"
 
 
 def test_check_shows_and_probes_the_first_template_page(site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

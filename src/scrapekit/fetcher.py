@@ -6,8 +6,14 @@ Every page request goes through the same pipeline::
 
 Redirects are followed manually so that each hop is checked against the
 robots.txt of the host it points to. Requests that are answered from the cache
-do not touch the network and are not rate limited. Every URL looked at, with
-its outcome, is kept in :attr:`Fetcher.log` for the run report.
+do not touch the network and are not rate limited. A cache entry that is past
+its TTL is revalidated with a conditional request when the server gave an
+``ETag`` or ``Last-Modified``; ``304 Not Modified`` counts as a cache hit.
+Every URL looked at, with its outcome, is kept in :attr:`Fetcher.log` for the
+run report.
+
+robots.txt itself is fetched with the same retries and rate limit, and its
+redirects may not leave the allowed hosts.
 """
 
 from __future__ import annotations
@@ -22,20 +28,22 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
-from scrapekit.cache import DiskCache
+from scrapekit.cache import CachedResponse, DiskCache, storable_header
 from scrapekit.charset import decode_body
 from scrapekit.errors import FetchError, RobotsDisallowed
 from scrapekit.ratelimit import HostRateLimiter
 from scrapekit.recipe import RequestSpec
 from scrapekit.robots import RobotsPolicy
-from scrapekit.urls import host_of, normalize_url, resolve_link
+from scrapekit.urls import host_of, normalize_url, redact_url, resolve_link
 
 logger = logging.getLogger(__name__)
 
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+ROBOTS_RETRY_STATUSES = RETRY_STATUSES | {408}
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 MAX_REDIRECTS = 5
 MAX_RETRY_AFTER = 60.0
+MAX_RETRY_DELAY = 300.0  # no single backoff pause is longer than this
 MAX_ROBOTS_BYTES = 512 * 1024  # RFC 9309 asks for at least 500 KiB; the rest is ignored
 
 
@@ -56,7 +64,7 @@ class UrlRecord:
     """What happened to one URL. A redirect gives one record per hop."""
 
     url: str
-    kind: str = "page"  # "page", "detail" or "robots"
+    kind: str = "page"  # "page", "detail", "sitemap" or "robots"
     outcome: str = "ok"  # "ok", "redirect", "blocked", "error", "skipped" or "end"
     status: int | None = None  # last HTTP status, None when there was no response
     source: str | None = None  # "network" or "cache", None when nothing was requested
@@ -81,10 +89,11 @@ class FetchStats:
     """Counters for one crawl."""
 
     requests: int = 0  # page requests actually sent, including retries
-    robots_requests: int = 0
-    cache_hits: int = 0
+    robots_requests: int = 0  # robots.txt requests sent, including redirects and retries
+    cache_hits: int = 0  # pages answered from the cache, including the revalidated ones
     retries: int = 0
     robots_blocked: int = 0
+    revalidated: int = 0  # stale cache entries the server confirmed with 304 Not Modified
 
 
 def _retry_after_seconds(value: str) -> float:
@@ -106,9 +115,10 @@ def retry_delay(backoff: float, attempt: int, retry_after: str | None = None) ->
     """Delay before retry number ``attempt`` (1-based): exponential backoff.
 
     A ``Retry-After`` header wins when it asks for a longer pause, up to
-    :data:`MAX_RETRY_AFTER` seconds.
+    :data:`MAX_RETRY_AFTER` seconds. The backoff itself stops growing at
+    :data:`MAX_RETRY_DELAY`.
     """
-    delay = backoff * (2 ** (attempt - 1))
+    delay = min(backoff * (2 ** (attempt - 1)), MAX_RETRY_DELAY)
     if retry_after:
         delay = max(delay, min(_retry_after_seconds(retry_after), MAX_RETRY_AFTER))
     return delay
@@ -166,38 +176,83 @@ class Fetcher:
     # -- robots.txt --------------------------------------------------------
 
     async def _fetch_robots(self, robots_url: str) -> tuple[int, str]:
-        """Download a robots.txt file. Every redirect hop is rate limited like any other request."""
+        """Download a robots.txt file.
+
+        Every hop is rate limited and retried like any other request. A
+        redirect to a host outside ``allowed_hosts`` is refused: the rules of
+        one site are not taken from another one.
+        """
         current = robots_url
         for _ in range(MAX_REDIRECTS + 1):
             record = UrlRecord(current, kind="robots")
             self.log.append(record)
-            self.stats.robots_requests += 1
             try:
-                async with self.limiter.turn(host_of(current), self._semaphore):
-                    reply = await self._send(current, record, robots=True)
+                reply = await self._get_robots(current, record)
                 if reply.status not in REDIRECT_STATUSES or "location" not in reply.headers:
-                    if reply.status >= 500:
+                    if reply.status >= 500 or reply.status in ROBOTS_RETRY_STATUSES:
                         record.outcome = "error"
                     return reply.status, decode_body(reply.body, "utf-8")
                 record.outcome = "redirect"
-                current = resolve_link(current, reply.headers["location"])
+                target = resolve_link(current, reply.headers["location"])
+                if (self.allowed_hosts is not None and host_of(target) != host_of(robots_url)
+                        and host_of(target) not in self.allowed_hosts):
+                    raise FetchError(current, f"redirect to {target} leaves the allowed hosts")
+                current = target
                 record.detail = f"to {current}"
             except Exception as exc:
-                record.outcome, record.detail = "error", _describe(exc)
+                record.outcome = "error"
+                record.detail = exc.reason if isinstance(exc, FetchError) else _describe(exc)
                 raise
         raise FetchError(robots_url, f"more than {MAX_REDIRECTS} redirects")
+
+    async def _get_robots(self, url: str, record: UrlRecord) -> _Reply:
+        """GET one robots.txt URL, retrying network errors, 408, 429 and 5xx with backoff.
+
+        Returns the last reply when the retries are used up; the caller decides
+        what its status means.
+        """
+        host = host_of(url)
+        attempts = self.request.retries + 1
+        for attempt in range(1, attempts + 1):
+            retry_after: str | None = None
+            async with self.limiter.turn(host, self._semaphore):
+                self.stats.robots_requests += 1
+                try:
+                    reply = await self._send(url, record, robots=True)
+                except httpx.TransportError as exc:
+                    if attempt == attempts:
+                        raise
+                    reason = _describe(exc)
+                else:
+                    if reply.status not in ROBOTS_RETRY_STATUSES or attempt == attempts:
+                        return reply
+                    reason = f"HTTP {reply.status}"
+                    retry_after = reply.headers.get("retry-after")
+                    if retry_after:
+                        self.limiter.pause(host, retry_delay(0, attempt, retry_after))
+            delay = retry_delay(self.request.backoff, attempt, retry_after)
+            self.stats.retries += 1
+            logger.info("retrying %s in %.2fs (%s, attempt %d of %d)", url, delay, reason, attempt, attempts)
+            await self._sleep(delay)
+        raise AssertionError("unreachable")  # pragma: no cover
 
     async def _check_robots(self, url: str) -> None:
         """Raise :class:`RobotsDisallowed` unless ``url`` may be fetched."""
         rules = await self.robots.rules_for(url)
-        delay = rules.crawl_delay(self.user_agent)
-        if delay:
-            self.limiter.slow_down(host_of(url), delay)
         if not rules.can_fetch(self.user_agent, url):
             self.stats.robots_blocked += 1
             if rules.disallow_all:
                 raise RobotsDisallowed(url, f"host disallowed, robots.txt {rules.note}")
             raise RobotsDisallowed(url)
+        delay = rules.crawl_delay(self.user_agent)
+        if delay and delay > self.request.max_crawl_delay:
+            # Waiting that long between requests would look like a hang. The
+            # site asked for it, so going faster is not an option either.
+            self.stats.robots_blocked += 1
+            raise RobotsDisallowed(url, f"host skipped: robots.txt asks for a Crawl-delay of {delay:g}s, more than "
+                                        f"request.max_crawl_delay ({self.request.max_crawl_delay:g}s)")
+        if delay:
+            self.limiter.slow_down(host_of(url), delay)
 
     # -- pages -------------------------------------------------------------
 
@@ -210,9 +265,10 @@ class Fetcher:
         """
         try:
             requested = normalize_url(url)
-        except ValueError as exc:
-            self.log.append(UrlRecord(url, kind, "error", detail=f"invalid URL: {exc}"))
-            raise FetchError(url, f"invalid URL: {exc}") from exc
+        except ValueError as exc:  # the message and the logged URL never contain credentials
+            shown = redact_url(url)
+            self.log.append(UrlRecord(shown, kind, "error", detail=f"invalid URL: {exc}"))
+            raise FetchError(shown, f"invalid URL: {exc}") from exc
         current = requested
         for _ in range(MAX_REDIRECTS + 1):
             record = UrlRecord(current, kind)
@@ -242,21 +298,34 @@ class Fetcher:
         """Handle one hop: return the page, or the URL it redirects to."""
         await self._check_robots(url)
 
+        stale: CachedResponse | None = None
         if self.cache is not None and not self.refresh:
-            cached = self.cache.get(url)
-            if cached is not None:
+            cached = self.cache.lookup(url)
+            if cached is not None and self.cache.is_fresh(cached):
                 self.stats.cache_hits += 1
                 record.status, record.source = cached.status, "cache"
                 return Page(url=url, requested_url=requested, status=cached.status, text=cached.text,
                             from_cache=True, record=record)
+            if cached is not None and cached.validators:
+                stale = cached  # too old to trust, but the server can tell us whether it changed
 
-        reply = await self._get_with_retries(url, record)
+        reply = await self._get_with_retries(url, record, headers=stale.validators if stale else None)
+        if reply.status == 304 and stale is not None and self.cache is not None:
+            try:
+                self.cache.touch(stale)
+            except (OSError, ValueError) as exc:
+                logger.warning("could not refresh the cache entry of %s: %s", url, exc)
+            self.stats.cache_hits += 1
+            self.stats.revalidated += 1
+            record.source, record.detail = "cache", "not modified (HTTP 304)"
+            return Page(url=url, requested_url=requested, status=stale.status, text=stale.text,
+                        from_cache=True, record=record)
         if reply.status in REDIRECT_STATUSES and "location" in reply.headers:
             location = reply.headers["location"]
             try:
                 target = resolve_link(url, location)
             except ValueError as exc:
-                raise FetchError(requested, f"redirect to unsupported URL {location[:200]!r}") from exc
+                raise FetchError(requested, f"redirect to unsupported URL {redact_url(location[:200])!r}") from exc
             if self.allowed_hosts is not None and host_of(target) not in self.allowed_hosts:
                 raise FetchError(requested, f"redirect to {target} leaves the allowed hosts")
             record.outcome, record.detail = "redirect", f"to {target}"
@@ -267,12 +336,15 @@ class Fetcher:
         text = decode_body(reply.body, reply.charset)
         if self.cache is not None:
             try:
-                self.cache.put(url, reply.status, text, reply.headers.get("content-type", ""))
+                self.cache.put(url, reply.status, text, reply.headers.get("content-type", ""),
+                               etag=storable_header(reply.headers.get("etag")),
+                               last_modified=storable_header(reply.headers.get("last-modified")))
             except (OSError, ValueError) as exc:  # an unusable cache is no reason to lose the crawl
                 logger.warning("could not cache %s: %s", url, exc)
         return Page(url=url, requested_url=requested, status=reply.status, text=text, record=record)
 
-    async def _get_with_retries(self, url: str, record: UrlRecord) -> _Reply:
+    async def _get_with_retries(self, url: str, record: UrlRecord, *,
+                                headers: dict[str, str] | None = None) -> _Reply:
         """GET ``url``, retrying transient failures with exponential backoff."""
         host = host_of(url)
         attempts = self.request.retries + 1
@@ -282,7 +354,7 @@ class Fetcher:
             async with self.limiter.turn(host, self._semaphore):
                 self.stats.requests += 1
                 try:
-                    reply = await self._send(url, record)
+                    reply = await self._send(url, record, headers=headers)
                 except httpx.TransportError as exc:
                     reason = _describe(exc)
                 except (httpx.HTTPError, httpx.InvalidURL) as exc:  # e.g. a corrupt gzip body
@@ -301,13 +373,14 @@ class Fetcher:
                 await self._sleep(delay)
         raise FetchError(url, f"{reason} after {attempts} attempt(s)", status=record.status)
 
-    async def _send(self, url: str, record: UrlRecord, *, robots: bool = False) -> _Reply:
+    async def _send(self, url: str, record: UrlRecord, *, robots: bool = False,
+                    headers: dict[str, str] | None = None) -> _Reply:
         """Send one GET request and read the body while enforcing the size limit."""
         record.source, record.status = "network", None
         record.attempts += 1
         started = time.perf_counter()
         try:
-            async with self.client.stream("GET", url, follow_redirects=False) as response:
+            async with self.client.stream("GET", url, follow_redirects=False, headers=headers) as response:
                 record.status = response.status_code
                 body = b""
                 if robots and response.is_success:

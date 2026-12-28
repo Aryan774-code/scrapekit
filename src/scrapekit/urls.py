@@ -15,18 +15,33 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 import httpx
 
 _ENCODED_DOT = re.compile("%2e", re.IGNORECASE)
+_USERINFO = re.compile(r"(?<=//)[^/?#@\s]*@")
+
+
+def redact_url(url: object) -> str:
+    """Return ``url`` as text with any ``user:password@`` part replaced by ``***@``.
+
+    Used wherever a URL that failed validation is put into a message, a log
+    line or the run report, so that credentials are never written out.
+    """
+    return _USERINFO.sub("***@", str(url))
 
 
 def normalize_url(url: str) -> str:
     """Return ``url`` in the form it is requested in, without its fragment.
 
-    Raises :class:`ValueError` when it is not a usable absolute http(s) URL.
+    Raises :class:`ValueError` when it is not a usable absolute http(s) URL, or
+    when it carries credentials (``http://user:password@host/``). The message
+    never contains the credentials.
     """
     parts = urlsplit(urldefrag(url).url)  # raises ValueError for a malformed host
     if parts.scheme not in ("http", "https"):
-        raise ValueError(f"not an http(s) URL: {url[:200]!r}")
+        raise ValueError(f"not an http(s) URL: {redact_url(url[:200])!r}")
     if not parts.hostname:
-        raise ValueError(f"no host in URL: {url[:200]!r}")
+        raise ValueError(f"no host in URL: {redact_url(url[:200])!r}")
+    if "@" in parts.netloc:
+        # Credentials would end up in the output, the report, the cache and the logs.
+        raise ValueError(f"URLs with credentials (user:password@host) are not supported: {redact_url(url[:200])!r}")
     _ = parts.port  # raises ValueError when it is not a number from 0 to 65535
     # "%2e" is just another spelling of ".", and servers resolve it like one.
     parts = parts._replace(path=_ENCODED_DOT.sub(".", parts.path) or "/")

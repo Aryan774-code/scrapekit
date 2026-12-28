@@ -20,6 +20,7 @@ from scrapekit.errors import FetchError, RobotsDisallowed, ScrapekitError
 from scrapekit.extract import extract_rows, find_next_url, parse_html
 from scrapekit.fetcher import Fetcher
 from scrapekit.recipe import OUTPUT_FORMATS, FieldSpec, Recipe, load_recipe
+from scrapekit.robots import product_token
 from scrapekit.urls import normalize_url
 
 EXIT_OK = 0
@@ -63,6 +64,9 @@ def _print_recipe(recipe: Recipe, path: str) -> None:
     for url in recipe.start_urls:
         print(f"    {url}")
     print(f"  user agent:  {recipe.user_agent}")
+    if not product_token(recipe.user_agent):
+        print("  warning:     user_agent has no product token (it should start with a name made of letters, '-' or "
+              "'_', like 'my-bot/1.0'), so only the 'User-agent: *' rules of robots.txt can apply to it")
     print(f"  politeness:  {request.rate_limit:g} request(s)/s per host, concurrency {request.concurrency}, "
           f"{request.retries} retries (backoff {request.backoff:g}s), timeout {request.timeout:g}s")
     if cache.enabled:
