@@ -40,6 +40,8 @@ def build_report(recipe: Recipe, result: CrawlResult) -> dict[str, Any]:
             "retries": stats.retries,
             "cache_hits": stats.cache_hits,
             "revalidated": stats.revalidated,
+            "max_total_pages": result.page_limit,
+            "urls_not_fetched": result.pages_left_out,
         },
         "urls": [{**asdict(record), "seconds": round(record.seconds, 4)} for record in result.urls],
         "detail_problems": [asdict(problem) for problem in result.detail_problems],

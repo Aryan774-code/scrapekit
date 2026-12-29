@@ -19,7 +19,7 @@ from collections.abc import Callable
 from fnmatch import fnmatchcase
 from urllib.parse import urlsplit
 
-from scrapekit.errors import FetchError, RobotsDisallowed
+from scrapekit.errors import FetchError, PageLimitReached, RobotsDisallowed
 from scrapekit.fetcher import Fetcher
 from scrapekit.recipe import SitemapSpec
 from scrapekit.results import PageResult
@@ -92,6 +92,9 @@ async def sitemap_urls(fetcher: Fetcher, spec: SitemapSpec, allowed_hosts: froze
             continue
         try:
             page = await fetcher.fetch(url, kind="sitemap")
+        except PageLimitReached as exc:
+            pages.append(PageResult(url, "skipped", detail=exc.reason, kind="sitemap"))
+            break
         except RobotsDisallowed as exc:
             pages.append(PageResult(url, "blocked", detail=exc.reason, kind="sitemap"))
             say(f"  blocked  {url}  [{exc.label}]")

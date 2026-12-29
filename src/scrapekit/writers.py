@@ -130,6 +130,7 @@ class ResumePoint:
     chains: list[ChainProgress]
     visited: set[str] = field(default_factory=set)
     items: int = 0
+    pages: int = 0  # listing pages in the part file; they count towards request.max_total_pages
 
 
 def part_path_for(path: Path) -> Path:
@@ -230,6 +231,7 @@ class ItemStream:
                 chain.previous_hash = str(entry.get("hash") or "")
                 point.visited.update(entry["visited"])
                 point.items += int(entry["items"])
+                point.pages += 1
                 size = entry["size"]
             if not isinstance(size, int) or self.part_path.stat().st_size < size:
                 return None  # the part file is shorter than the journal says: do not trust either

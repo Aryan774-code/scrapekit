@@ -30,7 +30,7 @@ import httpx
 
 from scrapekit.cache import CachedResponse, DiskCache, storable_header
 from scrapekit.charset import decode_body
-from scrapekit.errors import FetchError, RobotsDisallowed
+from scrapekit.errors import FetchError, PageLimitReached, RobotsDisallowed
 from scrapekit.ratelimit import HostRateLimiter
 from scrapekit.recipe import RequestSpec
 from scrapekit.robots import RobotsPolicy
@@ -137,7 +137,7 @@ class Fetcher:
         allowed_hosts: frozenset[str] | None = None,
         client: httpx.AsyncClient | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.user_agent = user_agent
         self.request = request
@@ -146,11 +146,15 @@ class Fetcher:
         self.allowed_hosts = allowed_hosts  # redirects may not leave these hosts; None = no restriction
         self.stats = FetchStats()
         self.log: list[UrlRecord] = []
+        self.max_pages: int | None = request.max_total_pages
+        self.pages = 0  # calls of fetch() that were let through; a redirect chain is one page
+        self.left_out = 0  # calls of fetch() that were refused because the limit was used up
         self._client = client
         self._owns_client = client is None
         self._sleep = sleep
         self._semaphore = asyncio.Semaphore(request.concurrency)
-        self.limiter = HostRateLimiter(request.rate_limit, clock=clock, sleep=sleep)
+        # The clock of the event loop is the one asyncio.sleep() goes by, so the two can never disagree.
+        self.limiter = HostRateLimiter(request.rate_limit, clock=clock or _loop_time, sleep=sleep)
         self.robots = RobotsPolicy(self._fetch_robots, user_agent)
 
     async def __aenter__(self) -> "Fetcher":
@@ -260,15 +264,23 @@ class Fetcher:
         """Return the page at ``url``. ``kind`` only labels the entry in :attr:`log`.
 
         Raises :class:`RobotsDisallowed` when robots.txt forbids the URL (or a
-        redirect target) and :class:`FetchError` when the request fails for
-        good.
+        redirect target), :class:`FetchError` when the request fails for good,
+        and :class:`PageLimitReached` (without a request and without an entry
+        in :attr:`log`) when ``request.max_total_pages`` pages were already
+        asked for. Every page counts, whatever its kind and whether the cache
+        answers it: the limit is what keeps the log and the caller's
+        bookkeeping from growing without bound.
         """
         try:
             requested = normalize_url(url)
         except ValueError as exc:  # the message and the logged URL never contain credentials
-            shown = redact_url(url)
-            self.log.append(UrlRecord(shown, kind, "error", detail=f"invalid URL: {exc}"))
-            raise FetchError(shown, f"invalid URL: {exc}") from exc
+            safe = redact_url(url)
+            self.log.append(UrlRecord(safe, kind, "error", detail=f"invalid URL: {exc}"))
+            raise FetchError(safe, f"invalid URL: {exc}") from exc
+        if self.max_pages is not None and self.pages >= self.max_pages:
+            self.left_out += 1
+            raise PageLimitReached(requested, self.max_pages)
+        self.pages += 1
         current = requested
         for _ in range(MAX_REDIRECTS + 1):
             record = UrlRecord(current, kind)
@@ -414,6 +426,10 @@ class Fetcher:
             if len(body) > MAX_ROBOTS_BYTES:  # keep whole lines only: half a rule could mean anything
                 return bytes(body[:MAX_ROBOTS_BYTES].rpartition(b"\n")[0])
         return bytes(body)
+
+
+def _loop_time() -> float:
+    return asyncio.get_running_loop().time()
 
 
 def _describe(exc: Exception) -> str:

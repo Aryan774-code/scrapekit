@@ -51,6 +51,8 @@ class CrawlResult:
     resumed_items: int = 0  # how many of ``item_count`` were already in the part file of an interrupted run
     interrupted: bool = False  # the crawl was stopped before it finished
     partial_path: Path | None = None  # where the items of an interrupted run are
+    page_limit: int | None = None  # request.max_total_pages of the run
+    pages_left_out: int = 0  # URLs that were not requested because that limit was used up
 
     def _urls(self, outcome: str) -> list[str]:
         return [page.url for page in self.pages if page.outcome == outcome]

@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from scrapekit.errors import FetchError, RobotsDisallowed
+from scrapekit.errors import FetchError, PageLimitReached, RobotsDisallowed
 from scrapekit.extract import Row, base_url_of, extract_fields, parse_html
 from scrapekit.fetcher import Fetcher
 from scrapekit.recipe import DetailSpec, Recipe
@@ -100,6 +100,8 @@ class DetailFollower:
             return _Lookup(PageResult(url, "skipped", detail=reason, kind="detail"), problem=reason)
         try:
             page = await self._fetcher.fetch(url, kind="detail")
+        except PageLimitReached as exc:
+            return _Lookup(PageResult(url, "skipped", detail=exc.reason, kind="detail"), problem=exc.reason)
         except RobotsDisallowed as exc:
             self._say(f"  blocked  {url}  [{exc.label}]")
             return _Lookup(PageResult(url, "blocked", detail=exc.reason, kind="detail"), problem=exc.reason)

@@ -15,12 +15,12 @@ from pathlib import Path
 from scrapekit import __version__
 from scrapekit.cache import DiskCache
 from scrapekit.detail import DetailFollower
-from scrapekit.devserver import base_url, make_server
+from scrapekit.devserver import Routes, base_url, make_server
 from scrapekit.engine import run_recipe, seed_urls
-from scrapekit.errors import FetchError, RobotsDisallowed, ScrapekitError
+from scrapekit.errors import FetchError, PageLimitReached, RobotsDisallowed, ScrapekitError
 from scrapekit.extract import extract_rows, find_next_url, parse_html
 from scrapekit.fetcher import Fetcher
-from scrapekit.recipe import MAX_PAGES, OUTPUT_FORMATS, FieldSpec, Recipe, load_recipe
+from scrapekit.recipe import MAX_PAGES, MAX_TOTAL_PAGES, OUTPUT_FORMATS, FieldSpec, Recipe, load_recipe
 from scrapekit.robots import product_token
 from scrapekit.urls import normalize_url
 from scrapekit.writers import part_path_for
@@ -75,6 +75,7 @@ def _print_recipe(recipe: Recipe, path: str) -> None:
               "'_', like 'my-bot/1.0'), so only the 'User-agent: *' rules of robots.txt can apply to it")
     print(f"  politeness:  {request.rate_limit:g} request(s)/s per host, concurrency {request.concurrency}, "
           f"{request.retries} retries (backoff {request.backoff:g}s), timeout {request.timeout:g}s")
+    print(f"  page limit:  {request.max_total_pages} page(s) per run, of every kind")
     if cache.enabled:
         ttl = "no expiry" if cache.ttl is None else f"ttl {cache.ttl:g}s"
         print(f"  cache:       {cache.dir} ({ttl})")
@@ -122,6 +123,9 @@ async def _probe(recipe: Recipe) -> int:
             page = await fetcher.fetch(url)
         except RobotsDisallowed as exc:
             print(f"  probe:       {url} is {exc.reason}")
+            return EXIT_PAGE_ERRORS
+        except PageLimitReached as exc:  # only possible when sitemap files used the whole limit up
+            print(f"  probe:       {url} was {exc.reason}")
             return EXIT_PAGE_ERRORS
         except FetchError as exc:
             print(f"  probe:       {url} failed: {exc.reason}")
@@ -174,6 +178,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         if not 1 <= args.max_pages <= MAX_PAGES:
             raise ScrapekitError(f"--max-pages must be between 1 and {MAX_PAGES}")
         recipe = replace(recipe, pagination=replace(recipe.pagination, max_pages=args.max_pages))
+    if args.max_total_pages is not None:
+        if not 1 <= args.max_total_pages <= MAX_TOTAL_PAGES:
+            raise ScrapekitError(f"--max-total-pages must be between 1 and {MAX_TOTAL_PAGES}")
+        recipe = replace(recipe, request=replace(recipe.request, max_total_pages=args.max_total_pages))
 
     count = len(recipe.start_urls)
     sitemaps = f" + {len(recipe.sitemaps)} sitemap source{'s' if len(recipe.sitemaps) != 1 else ''}"
@@ -204,6 +212,9 @@ def cmd_run(args: argparse.Namespace) -> int:
           f"cache hits: {stats.cache_hits}{revalidated}, retries: {stats.retries}")
     print(f"  blocked by robots.txt: {len(result.blocked)}, errors: {len(result.errors)}, "
           f"items dropped (missing required field): {result.dropped}")
+    if result.pages_left_out:
+        print(f"  stopped at request.max_total_pages ({result.page_limit}): {result.pages_left_out} URL(s) were not "
+              "fetched; raise the limit or use --max-total-pages to get them")
     if result.output_path is None:
         print(f"No page was fetched, so {recipe.output.path} was not written")
     else:
@@ -215,11 +226,18 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     """Serve a directory on 127.0.0.1 until interrupted (for the bundled example site)."""
+    routes = None
+    if args.routes:
+        try:
+            routes = Routes.load(args.routes)
+        except ValueError as exc:
+            raise ScrapekitError(str(exc)) from exc
     try:
-        server = make_server(args.directory, args.port)
+        server = make_server(args.directory, args.port, routes=routes)
     except (OSError, OverflowError) as exc:  # OverflowError: the port is not in 0-65535
         raise ScrapekitError(f"cannot serve {args.directory} on port {args.port}: {exc}") from exc
-    print(f"Serving {args.directory} at {base_url(server)} (loopback only); press Ctrl+C to stop.", flush=True)
+    extra = f", with {len(routes.rules)} route(s) from {args.routes}" if routes is not None else ""
+    print(f"Serving {args.directory} at {base_url(server)} (loopback only{extra}); press Ctrl+C to stop.", flush=True)
     try:
         server.serve_forever()
     finally:
@@ -247,7 +265,9 @@ def build_parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", parents=[common], help="run a recipe and write the output file")
     run.add_argument("-o", "--output", metavar="PATH", help="override output.path")
     run.add_argument("-f", "--format", choices=OUTPUT_FORMATS, help="override output.format")
-    run.add_argument("--max-pages", type=int, metavar="N", help="override pagination.max_pages")
+    run.add_argument("--max-pages", type=int, metavar="N", help="override pagination.max_pages (pages per start URL)")
+    run.add_argument("--max-total-pages", type=int, metavar="N",
+                     help="override request.max_total_pages (pages of every kind in the whole run)")
     run.add_argument("--no-cache", action="store_true", help="neither read nor write the response cache")
     run.add_argument("--refresh", action="store_true", help="ignore cached responses but store fresh ones")
     run.add_argument("--report", metavar="PATH", help="also write a JSON report about every URL of the run")
@@ -260,6 +280,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve = commands.add_parser("serve", help="serve a directory on 127.0.0.1 (for the bundled example site)")
     serve.add_argument("directory", help="directory to serve, e.g. examples/site")
     serve.add_argument("--port", type=int, default=8765, help="port to listen on (default: 8765)")
+    serve.add_argument("--routes", metavar="FILE",
+                       help="a JSON file of path -> behaviour (redirect, status, fail_first, delay, headers) for "
+                            "pages that should not be plain files")
     serve.set_defaults(handler=cmd_serve, verbose=False)
     return parser
 

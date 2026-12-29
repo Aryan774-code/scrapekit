@@ -34,6 +34,16 @@ class FetchError(ScrapekitError):
         super().__init__(f"{url}: {reason}")
 
 
+class PageLimitReached(ScrapekitError):
+    """The run already used up ``request.max_total_pages``; this URL was not requested."""
+
+    def __init__(self, url: str, limit: int) -> None:
+        self.url = url
+        self.limit = limit
+        self.reason = f"not fetched: the run reached request.max_total_pages ({limit})"
+        super().__init__(f"{url}: {self.reason}")
+
+
 class RobotsDisallowed(ScrapekitError):
     """The site's robots.txt does not allow fetching this URL, or could not be read."""
 

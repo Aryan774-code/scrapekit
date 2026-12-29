@@ -32,7 +32,7 @@ import httpx
 
 from scrapekit.cache import DiskCache
 from scrapekit.detail import DetailFollower
-from scrapekit.errors import FetchError, RobotsDisallowed, ScrapekitError
+from scrapekit.errors import FetchError, PageLimitReached, RobotsDisallowed, ScrapekitError
 from scrapekit.extract import extract_rows, find_next_url, parse_html
 from scrapekit.fetcher import Fetcher
 from scrapekit.recipe import Recipe
@@ -198,6 +198,9 @@ async def _crawl(
                            allowed_hosts=recipe.allowed_hosts, client=client) as fetcher:
             result.stats = fetcher.stats
             result.urls = fetcher.log
+            result.page_limit = fetcher.max_pages
+            if resume is not None:  # the pages of the interrupted run are part of this run's total
+                fetcher.pages = resume.pages
 
             if resume is not None:
                 seeds, chains = resume.seeds, resume.chains
@@ -239,6 +242,10 @@ async def _crawl(
                         break
                     try:
                         page = await fetcher.fetch(url)
+                    except PageLimitReached:
+                        # No entry per URL: thousands of start URLs may end here, and the limit is there to
+                        # keep the bookkeeping small. Fetcher.left_out counts them.
+                        break
                     except RobotsDisallowed as exc:
                         stop(url, "blocked", exc.reason, label=exc.label)
                         break
@@ -293,6 +300,10 @@ async def _crawl(
             await asyncio.gather(*(run_chain(number, url, progress)
                                    for number, (url, progress) in enumerate(zip(seeds, chains))
                                    if not progress.done))
+            result.pages_left_out = fetcher.left_out
+            if fetcher.left_out:
+                say(f"  limit    request.max_total_pages ({fetcher.max_pages}) reached; "
+                    f"{fetcher.left_out} URL(s) were not fetched")
     finally:
         result.duration = time.monotonic() - started
 

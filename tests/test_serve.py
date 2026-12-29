@@ -97,8 +97,8 @@ def test_serve_command_serves_until_it_is_stopped(tmp_path: Path, monkeypatch: p
     started = threading.Event()
     servers: list[ThreadingHTTPServer] = []
 
-    def remember(*args: Any) -> ThreadingHTTPServer:
-        servers.append(make_server(*args))
+    def remember(*args: Any, **options: Any) -> ThreadingHTTPServer:
+        servers.append(make_server(*args, **options))
         started.set()
         return servers[0]
 

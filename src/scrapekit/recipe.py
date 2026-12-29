@@ -35,6 +35,7 @@ MAX_BYTES_LIMIT = 1024 * 1024 * 1024
 MAX_CRAWL_DELAY_LIMIT = 3600.0
 MAX_TTL = 10 * 365 * 86400.0
 MAX_PAGES = 100_000
+MAX_TOTAL_PAGES = 1_000_000
 MAX_PAGE_NUMBER = 10**9
 MAX_SITEMAP_URLS = 100_000
 MAX_RECIPE_VALUES = 1_000_000  # scalars, lists and mappings in one recipe, aliases expanded
@@ -45,7 +46,8 @@ _FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 _RECIPE_KEYS = {"name", "description", "vars", "start_urls", "user_agent", "allowed_hosts", "request", "cache",
                 "items", "detail", "pagination", "output"}
-_REQUEST_KEYS = {"rate_limit", "concurrency", "timeout", "retries", "backoff", "max_bytes", "max_crawl_delay"}
+_REQUEST_KEYS = {"rate_limit", "concurrency", "timeout", "retries", "backoff", "max_bytes", "max_crawl_delay",
+                 "max_total_pages"}
 _SITEMAP_KEYS = {"sitemap", "match", "limit"}
 _CACHE_KEYS = {"enabled", "dir", "ttl"}
 _ITEMS_KEYS = {"selector", "fields"}
@@ -86,6 +88,9 @@ class RequestSpec:
     backoff: float = 0.5  # first retry delay in seconds; doubles each retry
     max_bytes: int | None = 10 * 1024 * 1024  # largest page body accepted, decompressed; None = no limit
     max_crawl_delay: float = 60.0  # a host whose robots.txt asks for a longer Crawl-delay is skipped
+    #: Pages of every kind (listing, detail, sitemap file) one run may ask for, cached ones included. This is
+    #: what bounds the memory a run needs; ``pagination.max_pages`` only bounds the chain of one start URL.
+    max_total_pages: int = 10_000
 
 
 @dataclass(frozen=True)
@@ -460,6 +465,8 @@ def _parse_request(value: Any, problems: list[str]) -> RequestSpec:
         max_bytes=max_bytes,
         max_crawl_delay=float(_number(section, "max_crawl_delay", defaults.max_crawl_delay, "request", problems,
                                       minimum=0, maximum=MAX_CRAWL_DELAY_LIMIT)),
+        max_total_pages=_number(section, "max_total_pages", defaults.max_total_pages, "request", problems,
+                                minimum=1, maximum=MAX_TOTAL_PAGES, integer=True),
     )
 
 
