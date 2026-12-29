@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.3.0 - 2026-12-29
+
+### Changed behaviour (read this before upgrading)
+
+- **A run stops after `request.max_total_pages` pages, 10000 by default.**
+  Every page counts: listing pages, detail pages and sitemap files, cached or
+  not. Before, only the pages per start URL were limited
+  (`pagination.max_pages`), and detail pages not at all. Raise the setting (up
+  to 1000000) or pass `--max-total-pages` for a larger crawl. A run that
+  reaches the limit ends normally and says how many URLs it left out.
+- **A `Crawl-delay` now also applies to the first page after robots.txt.**
+  That request used to follow robots.txt after the recipe's own interval.
+- **A page identical to the one before it ends the chain** with next-link
+  pagination too, as it already did with a template. A site whose next link
+  leads to the same page under another address no longer duplicates items.
+- **A field is read from the innermost item around it.** Where items are
+  nested (unclosed `<li>` elements, comment threads), an outer item no longer
+  takes a missing value from an item inside it.
+- **URLs whose host is not a host name or an address are rejected**
+  (`http://<`, `http://a b/`); they used to be requested with a host such as
+  `%3C`. IPv6 addresses are written in lower case.
+- **`/a/%2e` is the directory `/a/`**, not `/a`, when dot segments are resolved.
+- **A recipe path with a control character is a validation error**
+  (`output.path`, `cache.dir`), and a recipe with more than a million values
+  or 50 levels of nesting is refused.
+- An interruption before the first page was finished leaves no part file
+  behind for CSV output either (it left a file with only the header).
+- The default `user_agent` is now `scrapekit/0.3`.
+- `scrapekit check` prints a `page limit:` line; the run report has
+  `totals.max_total_pages` and `totals.urls_not_fetched`.
+
+### Added
+
+- `request.max_total_pages` and `scrapekit run --max-total-pages N`;
+  `CrawlResult.page_limit` and `CrawlResult.pages_left_out`.
+- `scrapekit serve --routes FILE`: a JSON file that makes single paths of the
+  local server redirect, fail a number of times, answer slowly or send extra
+  headers. It exists for the fixture sites.
+- `examples/shapes`: nine fixture sites (broken HTML, relative links,
+  `<base>`, redirect chains, slow and failing pages, robots.txt with wildcards
+  and a `Crawl-delay`, two kinds of pagination loops, non-UTF-8 pages), each
+  with a recipe and the expected items.
+- `scripts/score_shapes.py` scores them in-process on a virtual clock and
+  measures the gaps between requests; `scripts/memory_per_page.py` measures
+  the memory a run keeps per page. The numbers are in `docs/measurements.md`.
+- Property-based tests (hypothesis) for URL normalisation, robots.txt,
+  `Retry-After` and recipe validation.
+- Documentation: `docs/tutorial.md`, `docs/reference.md`,
+  `docs/troubleshooting.md`, `docs/measurements.md`, `docs/architecture.md`,
+  `SECURITY.md` and `CONTRIBUTING.md`. Tests fail when a command-line option
+  or recipe key is missing from the reference, and they run the examples of
+  the README and the tutorial as written.
+- A release workflow: pushing a tag `vX.Y.Z` builds the distributions and
+  publishes a GitHub Release.
+
+### Fixed
+
+- **Passwords could appear in messages and the report.** The redaction of
+  `user:password@host` missed passwords containing `@` or a space; messages
+  cut a URL to 200 characters before redacting it, which could cut off the
+  `@`; and for some malformed hosts the standard library's own error message,
+  which quotes the host part, was passed on.
+- Tracebacks from `scrapekit check` and `run` for a recipe file with an
+  impossible date (`2001-13-45`), a number of more than 4300 digits, or an
+  alias that contains itself; and for a null byte in `-o` or `--report`.
+- Reading a sitemap with tens of thousands of URLs took minutes (each URL
+  was looked up in a list); 40000 URLs now take a fraction of a second.
+- The README said `-o` may differ between an interrupted run and its
+  `--resume`. It may not: the part file is found through the output path.
+
 ## 0.2.0 - 2026-12-29
 
 ### Changed behaviour (read this before upgrading)

@@ -22,7 +22,7 @@ from scrapekit.urls import host_of, normalize_url, redact_url
 
 FIELD_TYPES = ("str", "int", "float")
 OUTPUT_FORMATS = ("csv", "jsonl")
-DEFAULT_USER_AGENT = "scrapekit/0.2"
+DEFAULT_USER_AGENT = "scrapekit/0.3"
 
 # Upper bounds. A recipe is a file somebody may have copied from elsewhere: a
 # typo such as ``retries: 1000000`` should be an error, not a week-long run.

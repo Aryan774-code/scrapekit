@@ -1,0 +1,401 @@
+# Reference
+
+Every command, option, recipe setting and exit code of scrapekit 0.3. The
+[tutorial](tutorial.md) is the place to start; this page is for looking
+things up.
+
+## Commands
+
+`python -m scrapekit` is the same program as the `scrapekit` command.
+
+| Command | Purpose |
+| --- | --- |
+| `scrapekit --version` | print the version |
+| `scrapekit check RECIPE` | validate a recipe; makes no request unless `--probe` is given |
+| `scrapekit run RECIPE` | crawl and write the output file |
+| `scrapekit serve DIRECTORY` | serve a directory on 127.0.0.1, for the bundled fixture sites |
+
+### Options of `check` and `run`
+
+| Option | Meaning |
+| --- | --- |
+| `--var NAME=VALUE` | set or override a recipe variable (`${NAME}`); repeatable |
+| `-v`, `--verbose` | log retries and other details to stderr |
+| `-h`, `--help` | show the options of the command |
+
+### Options of `check`
+
+| Option | Meaning |
+| --- | --- |
+| `--probe` | also fetch the first page (and the detail page of its first item) through the same polite pipeline as `run`, and show what the selectors match |
+
+`check` also prints a warning when `user_agent` does not start with a name
+made of letters, `-` or `_`: such a user agent can only be addressed by the
+`User-agent: *` group of a robots.txt.
+
+### Options of `run`
+
+| Option | Meaning |
+| --- | --- |
+| `-o PATH`, `--output PATH` | override `output.path`; a `.csv` or `.jsonl` extension also sets the format unless `-f` is given |
+| `-f csv\|jsonl`, `--format csv\|jsonl` | override `output.format` |
+| `--max-pages N` | override `pagination.max_pages` (pages per start URL), 1 to 100000 |
+| `--max-total-pages N` | override `request.max_total_pages` (pages of every kind in the whole run), 1 to 1000000 |
+| `--no-cache` | neither read nor write the response cache |
+| `--refresh` | ignore cached responses (download again, without asking "has this changed?") but store the fresh ones |
+| `--report PATH` | also write a JSON report about every URL of the run |
+| `--resume` | continue an interrupted run from `<output>.part` instead of starting over |
+| `-q`, `--quiet` | do not print one line per page |
+
+### Options of `serve`
+
+| Option | Meaning |
+| --- | --- |
+| `--port N` | port to listen on (default 8765; 0 picks a free one) |
+| `--routes FILE` | a JSON file that makes single paths redirect, fail, answer slowly or send extra headers (see [Routes file](#routes-file)) |
+
+The server only ever listens on 127.0.0.1.
+
+### Exit codes
+
+| Code | `check` | `run` | `serve` |
+| --- | --- | --- | --- |
+| 0 | the recipe is valid (and the probe matched an item) | at least one page was fetched and none failed | - |
+| 1 | the probe could not fetch the page or matched nothing | a page failed, or no page was fetched at all | - |
+| 2 | the recipe is invalid, or the arguments are | invalid recipe or arguments, unwritable output or report, a `--resume` that does not fit | the directory, port or routes file cannot be used |
+| 130 | interrupted with Ctrl+C | interrupted with Ctrl+C; the part file is kept | stopped with Ctrl+C, which is how it is meant to end |
+
+A page that robots.txt disallows is reported as blocked and does not make a
+run fail, as long as other pages were fetched. Reaching `max_pages` or
+`max_total_pages` is not a failure either; the latter is reported at the end
+of the run and in the report.
+
+## Recipe
+
+A recipe is one YAML mapping. Unknown keys, selectors that do not compile,
+invalid regular expressions and unusable URLs are reported together, before
+any request is made.
+
+```yaml
+name: books                       # optional, defaults to the file name
+description: Free text.
+
+vars:                             # ${name} placeholders; override with --var name=value
+  base_url: http://127.0.0.1:8765
+
+start_urls:
+  - ${base_url}/index.html
+#  - sitemap: ${base_url}/        # or: the pages listed in the site's sitemaps (see below)
+#    match: "/books/*"
+#    limit: 500
+
+user_agent: "my-bot/1.0 (contact: me@example.org)" # default: scrapekit/0.3
+allowed_hosts: []                 # extra hosts pagination/redirects may reach;
+                                  # the hosts of start_urls are always allowed
+
+request:
+  rate_limit: 1        # max requests per second, per host        (default 1)
+  concurrency: 2       # max simultaneous requests overall         (default 2)
+  timeout: 15          # seconds per network operation             (default 15)
+  retries: 2           # extra attempts for network errors/429/5xx (default 2)
+  backoff: 0.5         # first retry delay; doubles each retry     (default 0.5)
+  max_bytes: 10485760  # largest page body, decompressed; null = no limit (default 10 MiB)
+  max_crawl_delay: 60  # skip a host whose robots.txt asks for a longer Crawl-delay (default 60)
+  max_total_pages: 10000  # pages of every kind in one run         (default 10000)
+
+cache:
+  enabled: true        # default true
+  dir: .scrapekit-cache
+  ttl: 86400           # seconds until an entry is revalidated or fetched again;
+                       # null = never                              (default 86400)
+
+items:
+  selector: article.book          # one match = one output row
+  fields:
+    title: h2 a                   # shorthand for {selector: "h2 a"}
+    sku:
+      attr: data-sku              # no selector: read from the item element
+    price:
+      selector: .price
+      regex: '(\d+\.\d{2})'       # first group, or the whole match without groups
+      type: float                 # str (default), int or float
+      required: true              # drop the item when this has no value
+    in_stock:
+      selector: .stock
+      regex: '\((\d+)\)'
+      type: int
+      default: 0                  # used when nothing matches or conversion fails
+    tags:
+      selector: .tag
+      many: true                  # all matches, as a list
+    url:
+      selector: h2 a
+      attr: href
+      absolute: true              # resolve against the page URL
+
+detail:                           # optional: add fields from the page each item links to
+  link: h2 a                      # inside the item; omit if the item element is the link
+  attr: href                      # attribute that holds the URL (default href)
+  selector: article.book-detail   # part of the detail page to read (default: all of it)
+  fields:                         # same options as items.fields
+    blurb: .blurb
+
+pagination:
+  next: a.next                    # CSS selector of the link to the next page
+  max_pages: 10                   # per start URL (default 10)
+# or, instead of "next":
+#  template: "?page={n}"          # resolved against each start URL
+#  start: 1                       # first number (default 1)
+#  stop: 20                       # last number, inclusive (default: until a page has no items)
+#  step: 1                        # default 1
+
+output:
+  format: csv                     # csv or jsonl; inferred from the path if omitted
+  path: out/books.csv             # default: out/<name>.<format>
+  include_source: false           # add a source_url column
+  escape_formulas: false          # CSV: put ' before text starting with = + - @ (see below)
+```
+
+### Every key
+
+| Section | Keys |
+| --- | --- |
+| top level | `name`, `description`, `vars`, `start_urls`, `user_agent`, `allowed_hosts`, `request`, `cache`, `items`, `detail`, `pagination`, `output` |
+| a `start_urls` sitemap entry | `sitemap`, `match`, `limit` |
+| `request` | `rate_limit`, `concurrency`, `timeout`, `retries`, `backoff`, `max_bytes`, `max_crawl_delay`, `max_total_pages` |
+| `cache` | `enabled`, `dir`, `ttl` |
+| `items` | `selector`, `fields` |
+| a field | `selector`, `attr`, `many`, `regex`, `type`, `default`, `required`, `absolute` |
+| `detail` | `link`, `attr`, `selector`, `fields` |
+| `pagination` | `next`, `max_pages`, `template`, `start`, `stop`, `step` |
+| `output` | `format`, `path`, `include_source`, `escape_formulas` |
+
+### Limits
+
+Numbers must be finite and have upper bounds: `rate_limit` up to 1000,
+`concurrency` 64, `timeout` 600, `retries` 10, `backoff` 60, `max_bytes`
+1 GiB, `max_crawl_delay` 3600, `max_total_pages` 1000000, `cache.ttl` ten
+years, `max_pages` 100000, a sitemap `limit` 100000. A single backoff pause
+never exceeds 300 seconds, and a `Retry-After` is honoured up to 60 seconds.
+A recipe may hold at most a million values and 50 levels of nesting, counted
+after YAML aliases are expanded. `output.path` and `cache.dir` may not
+contain control characters.
+
+### Two page limits
+
+- `pagination.max_pages` (default 10) bounds the chain of **one start URL**:
+  how many listing pages are followed from it.
+- `request.max_total_pages` (default 10000) bounds the **whole run**: every
+  page scrapekit asks for counts, whatever its kind (listing page, detail
+  page, sitemap file) and whether the network or the cache answers it. A
+  redirect chain is one page; robots.txt files do not count. After
+  `--resume`, the listing pages already in the part file count as well.
+
+When the run-wide limit is used up, nothing more is requested. The run ends
+normally (exit code 0 if nothing failed) and says how many URLs were left
+out; the report has `totals.urls_not_fetched`. Items whose detail page fell
+behind the limit are kept without their detail fields, like items whose
+detail page failed. This limit is what bounds the memory of a run; see
+[Limitations](../README.md#limitations).
+
+### Notes on fields and output
+
+- Text is whitespace-normalised (`"  Blue\n  Kettle "` becomes `"Blue Kettle"`).
+- When items are nested inside each other (a comment thread, or `<li>`
+  elements that were never closed), a field is read from the innermost item
+  around it: an item does not borrow a missing value from an item inside it.
+- In CSV, list values are joined with ` | ` and missing values are empty
+  cells. JSON Lines keeps lists, numbers and `null` as they are.
+- Scraped text that starts with `=`, `+`, `-` or `@` is run as a formula
+  when a CSV file is opened in a spreadsheet. `escape_formulas: true`
+  prevents that by changing the text, so it is off by default; turn it on if
+  the file is meant for a spreadsheet and you do not trust the site.
+- Relative `output.path` and `cache.dir` are resolved against the directory
+  `scrapekit` is run from.
+- URLs with credentials (`http://user:password@host/`) are not supported. As
+  a start URL they are a validation error; found in a link or a redirect
+  they are not followed. Messages, logs and the report show `***@` in their
+  place.
+- A URL whose host is not a host name or an IP address (`http://<`,
+  `http://a b/`) is rejected the same way.
+
+### Sitemaps
+
+- A `sitemap` entry names a site, not a sitemap file. scrapekit reads the
+  `Sitemap:` lines of that site's robots.txt, fetches those files like any
+  page (robots.txt, rate limit, retries, size limit, cache and the run-wide
+  page limit apply) and uses the URLs in their `<loc>` elements as start
+  URLs, in the order listed.
+- Only URLs on the site's own host or in `allowed_hosts` are kept, and
+  sitemap files on other hosts are not fetched. `match` is a shell-style
+  pattern (`*`, `?`) for the path and query; `limit` caps the number of URLs.
+- Sitemap index files are followed, up to 20 sitemap files per entry.
+  Compressed sitemaps (`.xml.gz`) are not read.
+- A sitemap that cannot be fetched counts as a failed page (exit code 1). A
+  site whose robots.txt names no sitemap gives no start URLs.
+- Literal URLs and `sitemap` entries can be mixed; literal ones come first.
+
+### Detail pages
+
+- Detail pages are fetched like any other page: robots.txt, the rate limit,
+  retries, the cache, `allowed_hosts` and `max_total_pages` all apply. Each
+  one is a request, so a listing of 200 items takes at least 200 seconds at
+  the default rate.
+- A link that several items share is fetched once per run. Items dropped for
+  a missing `required` listing field do not cause a request.
+- Field names must be unique across `items.fields`, `detail.fields` and the
+  `source_url` column; a collision is a validation error.
+- When the link is missing or unusable (`mailto:`, `javascript:`, ...), or
+  the page fails, is disallowed, or does not contain `detail.selector`, the
+  item is **kept**. Its detail fields are empty (`null` in JSON Lines, not
+  their `default`), and the reason is in `CrawlResult.detail_problems` and
+  the run report. A detail page that fails makes the exit code 1, like a
+  listing page.
+- `default` and `required` apply to detail pages that could be read: an item
+  whose page lacks a `required` detail field is dropped.
+
+### Pagination
+
+- A chain ends when there is no next link, at `max_pages`, at a page that
+  was already visited in this run, or at a page whose content is identical
+  to the page before it (some sites repeat their last page, or link to the
+  same page under a new address forever).
+- With `template`, the pages are exactly the template with `{n}` = `start`,
+  `start + step`, ... The start URL is only the base it is resolved against
+  and is **not** requested itself; `scrapekit check` prints the first
+  resulting URL. The template must stay on the host of a start URL or on one
+  of `allowed_hosts`.
+- Counting also ends at `stop`, or at a page on which `items.selector`
+  matches nothing. Without `stop`, a 404 or 410 after the first page is the
+  normal end of the list; with `stop`, it is an error. Any other failure
+  ends the chain, too.
+
+## robots.txt
+
+There is no setting for it and no way to switch it off.
+
+| Response to `/robots.txt` | What scrapekit does |
+| --- | --- |
+| 2xx | parses the rules (RFC 9309: longest match wins, `*` and a final `$` are wildcards) |
+| 401, 403 | treats the whole host as disallowed |
+| 408, 429, 5xx, network error | retries like a page; if it still fails, treats the host as disallowed |
+| other 4xx (for example 404) | no robots.txt: everything is allowed |
+| a redirect to a host outside `allowed_hosts` | treats the host as disallowed |
+
+A `User-agent` group applies when its name equals the product token of your
+`user_agent` (the leading run of letters, `-` and `_`; `my-bot` for
+`my-bot/1.0`), compared without case; otherwise the `*` group applies.
+`Crawl-delay` widens the gap between requests to that host when it is longer
+than `1 / rate_limit`, starting with the request after robots.txt itself; a
+delay above `request.max_crawl_delay` makes scrapekit skip the host.
+
+## Output files, interrupting and resuming
+
+Output is never written in place. Items go to `<output>.part` page by page,
+with a journal `<output>.resume.jsonl` beside it, and the part file replaces
+the output in one step when the crawl ends; the journal is then removed.
+After an interruption both files stay, unless not a single page was finished.
+
+`--resume` continues from them: pages already written are not requested
+again. The part file is found through the output path, so **the output path
+must be the same** in both runs (the same `-o`, or none). The selectors,
+start URLs, pagination and output format must be unchanged as well;
+otherwise `--resume` is an error, and running without it starts over.
+Request settings, `--no-cache` and `--max-total-pages` may differ.
+
+A run that ended normally cannot be resumed, even when pages failed: run it
+again, and the cache answers the pages that worked.
+
+## Run report
+
+`--report PATH` (or `run_recipe(recipe, report_path=...)`) writes one JSON
+object with `recipe`, `status` (`complete` or `interrupted`), `started_at`
+(UTC), `duration_seconds`, `output`, `totals`, `urls` and `detail_problems`.
+The report is also written when the run is interrupted; `output.partial_path`
+then names the part file. `urls` has one entry per URL, in the order they
+were finished, with redirects listed hop by hop:
+
+```json
+{
+  "url": "http://127.0.0.1:8765/index.html",
+  "kind": "page",
+  "outcome": "ok",
+  "status": 200,
+  "source": "network",
+  "attempts": 1,
+  "seconds": 0.004,
+  "items": 4,
+  "detail": ""
+}
+```
+
+- `kind` is `page`, `detail`, `sitemap` or `robots`. The outcome counts in
+  `totals` leave the `robots` entries out.
+- `totals.items` is the number of items in the output; after `--resume`,
+  `totals.items_resumed` of them come from the interrupted run, whose URLs
+  are not listed again.
+- `totals.max_total_pages` is the run-wide page limit and
+  `totals.urls_not_fetched` the number of URLs left out because of it. Those
+  URLs have no entry in `urls`.
+- `outcome` is `ok`, `redirect`, `blocked` (robots.txt, including a host
+  skipped for its `Crawl-delay`), `error`, `skipped` (host not allowed, or
+  redirected to a page already visited) or `end` (pagination ran past the
+  last page). `detail` says why.
+- `source` is `network`, `cache`, or `null` if nothing was requested. A
+  stale cache entry that the server confirmed has `source: "cache"`,
+  `status: 304` and one attempt; `totals.revalidated` counts them, and they
+  are part of `totals.cache_hits` and of `totals.page_requests`.
+- `seconds` is the time spent on requests, without rate-limit and retry waits.
+- `detail_problems` lists the items kept without detail fields: `item_index`
+  (0-based row of the output), `page_url`, `url` and `reason`.
+
+## Routes file
+
+`scrapekit serve DIRECTORY --routes FILE` reads a JSON object that maps URL
+paths (no query string) to a rule. Paths without a rule are plain files.
+
+```json
+{
+  "/old.html":   {"redirect": "/new.html", "status": 301},
+  "/flaky.html": {"status": 503, "fail_first": 2},
+  "/busy.html":  {"status": 429, "fail_first": 1, "headers": {"Retry-After": "3"}},
+  "/dead.html":  {"status": 500},
+  "/slow.html":  {"delay": 0.5},
+  "/sjis.html":  {"headers": {"Content-Type": "text/html; charset=shift_jis"}}
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `redirect` | answer with a redirect to this URL (`status` defaults to 302) |
+| `status` | answer with this status instead of the file: always, or only for the first `fail_first` requests |
+| `fail_first` | how many requests get `status` before the file is served; needs `status` |
+| `delay` | seconds to wait before answering, up to 30 |
+| `headers` | headers added to the answer; `Content-Type` replaces the one the file would get |
+
+It exists for the fixture sites under `examples/shapes`; it is a test tool,
+not a web server.
+
+## Library
+
+```python
+from scrapekit import load_recipe, run_recipe
+
+recipe = load_recipe("examples/books.yml", {"base_url": "http://127.0.0.1:8765"})
+result = run_recipe(recipe)
+print(result.item_count, result.blocked, [page.detail for page in result.errors])
+```
+
+`run_recipe` writes the output file page by page. `result.items` holds the
+items as well, unless you pass `keep_items=False` (what the command line
+does, so that memory use does not grow with the number of items);
+`result.item_count` is always set. `resume=True` continues an interrupted
+run, `report_path=` writes the report. `result.page_limit` and
+`result.pages_left_out` tell whether `request.max_total_pages` cut the run
+short. If the crawl is interrupted, the exception (`KeyboardInterrupt`, for
+example) is passed on after the part file is closed and the report written.
+
+`scrapekit.crawl(recipe)` is the async equivalent and returns the items
+without writing a file. Errors scrapekit raises on purpose derive from
+`scrapekit.ScrapekitError`; `RecipeError` lists every problem of a recipe in
+`.problems`.

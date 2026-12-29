@@ -222,3 +222,12 @@ def test_serve_reports_an_unusable_routes_file(tmp_path: Path, capsys: pytest.Ca
         assert message in capsys.readouterr().err
     assert main(["serve", str(tmp_path), "--port", "0", "--routes", str(tmp_path / "missing.json")]) == 2
     assert "cannot read routes file" in capsys.readouterr().err
+
+
+def test_the_memory_script_measures_a_small_crawl() -> None:
+    spec = importlib.util.spec_from_file_location("memory_per_page", ROOT / "scripts" / "memory_per_page.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    pages, per_page = module.measure(33, detail=True)
+    assert pages == 33 and 0 < per_page < 1024 * 1024

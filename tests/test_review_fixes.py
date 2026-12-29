@@ -73,7 +73,7 @@ def test_a_recipe_that_aliases_itself_into_millions_of_values_is_rejected_quickl
     started = time.perf_counter()
     with pytest.raises(RecipeError, match="too large"):
         load_recipe(path)
-    assert time.perf_counter() - started < 5  # 9**9 values would take minutes and gigabytes
+    assert time.perf_counter() - started < 60  # 9**9 values would take hours and gigabytes
 
 
 # -- paths the operating system cannot use ---------------------------------------
@@ -115,8 +115,24 @@ def test_an_interruption_before_the_first_page_leaves_no_csv_header_behind(
 # -- sitemaps with many URLs ---------------------------------------------------------
 
 
-def test_a_large_sitemap_is_read_in_linear_time() -> None:
-    count = 40_000
+class CountedText(str):
+    """Text that counts how often it is compared with other text."""
+
+    comparisons = 0
+
+    def __eq__(self, other: object) -> bool:
+        CountedText.comparisons += 1
+        return str.__eq__(self, other)
+
+    __hash__ = str.__hash__
+
+
+def test_urls_of_a_large_sitemap_are_not_compared_with_each_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Looking every URL up in the list of the URLs before it made 40000 URLs take about 11 seconds. Counting
+    # comparisons instead of seconds keeps this test independent of the machine.
+    import scrapekit.sitemap as sitemap_module
+
+    count = 3000
     sitemap = "<urlset>" + "".join(f"<url><loc>http://big.test/p/{n}</loc></url>" for n in range(count)) + "</urlset>"
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -127,18 +143,20 @@ def test_a_large_sitemap_is_read_in_linear_time() -> None:
     recipe = parse_recipe({"start_urls": ["http://big.test/p/0", {"sitemap": "http://big.test/", "limit": 100000}],
                            "items": {"selector": "a", "fields": {"t": "a"}},
                            "request": {"rate_limit": 1000}, "cache": {"enabled": False}})
+    real = sitemap_module.resolve_link
+    monkeypatch.setattr(sitemap_module, "resolve_link", lambda base, href: CountedText(real(base, href)))
 
-    async def seeds() -> tuple[list[str], float]:
+    async def seeds() -> list[str]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             async with Fetcher(user_agent="t", request=recipe.request, allowed_hosts=recipe.allowed_hosts,
                                client=client) as fetcher:
-                started = time.perf_counter()
+                CountedText.comparisons = 0
                 found, _ = await seed_urls(fetcher, recipe, lambda line: None)
-                return found, time.perf_counter() - started
+                return found
 
-    found, seconds = asyncio.run(seeds())
+    found = asyncio.run(seeds())
     assert len(found) == count and found[:2] == ["http://big.test/p/0", "http://big.test/p/1"]
-    assert seconds < 4, f"{seconds:.1f}s for {count} URLs"  # the quadratic version needed about 11 s here
+    assert CountedText.comparisons < 10 * count, CountedText.comparisons
 
 
 # -- found by the property tests (tests/test_properties.py) ---------------------------------

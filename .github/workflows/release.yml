@@ -1,0 +1,58 @@
+name: release
+
+# Pushing a tag such as v0.3.0 builds the distributions and publishes a GitHub Release with them.
+# Nothing is uploaded to PyPI.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: build and publish a GitHub Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # to create the release; no other job has this
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Check that the tag is the package version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(python -c "import re, pathlib; print(re.search(r'__version__ = \"([^\"]+)\"', pathlib.Path('src/scrapekit/_version.py').read_text(encoding='utf-8')).group(1))")"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match the package version $version (expected v$version)"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install build tools
+        run: python -m pip install build twine
+      - name: Build
+        run: python -m build
+      - name: Check the distributions
+        run: python -m twine check dist/*
+      - name: Take the release notes from the changelog
+        run: |
+          python - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          version = os.environ["VERSION"]
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          match = re.search(rf"^## {re.escape(version)}\b[^\n]*\n(.*?)(?=^## |\Z)", changelog, re.MULTILINE | re.DOTALL)
+          if match is None or not match.group(1).strip():
+              raise SystemExit(f"CHANGELOG.md has no section for {version}")
+          pathlib.Path("release-notes.md").write_text(match.group(1).strip() + "\n", encoding="utf-8")
+          PY
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --title "scrapekit $VERSION" --notes-file release-notes.md --verify-tag
