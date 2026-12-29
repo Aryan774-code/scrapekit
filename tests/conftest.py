@@ -8,6 +8,7 @@ ask for.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -16,9 +17,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import settings
 
 from scrapekit.devserver import QuietHandler, serve_directory
 from scrapekit.recipe import Recipe, parse_recipe
+
+# Property tests are repeatable: the same examples on every run and every machine, and no deadline that a slow
+# CI runner could miss. Use HYPOTHESIS_PROFILE=explore to search with fresh random examples.
+settings.register_profile("ci", derandomize=True, deadline=None, max_examples=200)
+settings.register_profile("explore", deadline=None, max_examples=2000)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 SITE_DIR = EXAMPLES / "site"

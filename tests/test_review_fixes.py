@@ -139,3 +139,34 @@ def test_a_large_sitemap_is_read_in_linear_time() -> None:
     found, seconds = asyncio.run(seeds())
     assert len(found) == count and found[:2] == ["http://big.test/p/0", "http://big.test/p/1"]
     assert seconds < 4, f"{seconds:.1f}s for {count} URLs"  # the quadratic version needed about 11 s here
+
+
+# -- found by the property tests (tests/test_properties.py) ---------------------------------
+
+
+def test_a_host_that_is_no_host_name_is_rejected() -> None:
+    # hypothesis: normalize_url("http://<") gave "http://%3C/", and normalising that gave "http://%3c/"
+    for url in ("http://<", "http://a b/", "http://%41.test/", "http://ho\\st/", "http://*/"):
+        with pytest.raises(ValueError, match="not a usable host name"):
+            normalize_url(url)
+    assert normalize_url("http://B\u00dcCHER.test/") == "http://xn--bcher-kva.test/"
+    assert normalize_url("http://[::FFFF:1.2.3.4]:80/x") == "http://[::ffff:1.2.3.4]/x"
+    assert normalize_url("http://my_host.test./") == "http://my_host.test./"
+
+
+def test_a_path_that_is_only_an_encoded_dot_is_the_root() -> None:
+    # hypothesis: resolve_link("http://h.test/", "%2e") gave "http://h.test", which normalises to "http://h.test/"
+    assert normalize_url("http://h.test/%2e") == "http://h.test/"
+    assert normalize_url("http://h.test/%2E%2e?q=1") == "http://h.test/?q=1"
+    assert normalize_url("http://h.test/a/%2e%2e/%2e") == "http://h.test/"
+    assert normalize_url("http://h.test/a/%2e") == "http://h.test/a/"  # was "/a": the directory, not a file
+    assert normalize_url("http://h.test/a/b/..") == "http://h.test/a/"
+
+
+def test_a_parser_error_does_not_quote_the_credentials() -> None:
+    # hypothesis: user "0000", password "000\u2047". The standard library refuses the host part with a message
+    # that quotes it, password included, and that message went into the report as "invalid URL: ...".
+    url = "http://0000:000\u2047@host.test"
+    with pytest.raises(ValueError) as caught:
+        normalize_url(url)
+    assert "000\u2047" not in str(caught.value) and "***@host.test" in str(caught.value)
