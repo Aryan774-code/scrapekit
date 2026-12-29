@@ -259,8 +259,8 @@ async def _crawl(
                         stop(url, "skipped", f"redirects to {page.url}, which was already visited", logged_as=page.url)
                         break
                     visited.add(page.url)
-                    text_hash = _digest(page.text) if pagination.template else ""
-                    if pagination.template and text_hash == previous_hash:
+                    text_hash = _digest(page.text)
+                    if text_hash == previous_hash:  # a site that repeats a page, under a counted or a new address
                         stop(url, "end", "same content as the previous page, taken as the end of the list",
                              logged_as=page.url)
                         break

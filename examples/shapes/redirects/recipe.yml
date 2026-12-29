@@ -1,0 +1,42 @@
+# Redirects: a chain of four, a loop, into a disallowed area, to another host, and back to a page already read.
+#
+#   scrapekit serve examples/shapes/redirects/site --routes examples/shapes/redirects/routes.json     (in another terminal)
+#   scrapekit run examples/shapes/redirects/recipe.yml
+#
+# What a correct run gives is in expected.json next to this file; `python scripts/score_shapes.py`
+# compares. The site is fictional and only ever served on 127.0.0.1.
+
+name: shape_redirects
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+user_agent: scrapekit-shapes/0.3 (local fixture demo)
+
+cache:
+  enabled: false
+
+start_urls:
+  - ${base_url}/start
+  - ${base_url}/alias
+
+request:
+  rate_limit: 5
+
+items:
+  selector: tr.row
+  fields:
+    id:
+      attr: data-id
+    title: a
+
+detail:
+  link: a
+  fields:
+    note: .note
+
+pagination:
+  next: a.next
+
+output:
+  path: out/shape_redirects.jsonl

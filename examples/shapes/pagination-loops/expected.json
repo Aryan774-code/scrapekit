@@ -1,0 +1,39 @@
+{
+ "note": "/trap/1.html links to itself with a session parameter; the page behind it is the same and adds nothing.",
+ "errors": 0,
+ "blocked": 0,
+ "items": [
+  {
+   "id": "L1",
+   "text": "Post L1"
+  },
+  {
+   "id": "L2",
+   "text": "Post L2"
+  },
+  {
+   "id": "L3",
+   "text": "Post L3"
+  },
+  {
+   "id": "L4",
+   "text": "Post L4"
+  },
+  {
+   "id": "L5",
+   "text": "Post L5"
+  },
+  {
+   "id": "L6",
+   "text": "Post L6"
+  },
+  {
+   "id": "S1",
+   "text": "Post S1"
+  },
+  {
+   "id": "T1",
+   "text": "Post T1"
+  }
+ ]
+}

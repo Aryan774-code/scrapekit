@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fixture</title>
+</head>
+<body>
+<a id="top"></a>
+<div class="card" data-id="a"><a class="more" href="item-a.html">Plain relative</a></div>
+<div class="card" data-id="b"><a class="more" href="./item-b.html">Dot slash</a></div>
+<div class="card" data-id="c"><a class="more" href="../detail/item-c.html">Parent directory</a></div>
+<div class="card" data-id="d"><a class="more" href="/catalog/detail/item-d.html">Absolute path</a></div>
+<div class="card" data-id="e"><a class="more" href="item%20e.html">Encoded space</a></div>
+<div class="card" data-id="f"><a class="more" href="  item-f.html  ">Whitespace around</a></div>
+<div class="card" data-id="g"><a class="more" href="../../catalog/./detail/../detail/item-g.html">Many dot segments</a></div>
+<div class="card" data-id="h"><a class="more" href="?view=full">Query only</a></div>
+<div class="card" data-id="i"><a class="more" href="#top">Fragment only</a></div>
+<a class="next" href="../list/page2.html">next</a>
+</body>
+</html>

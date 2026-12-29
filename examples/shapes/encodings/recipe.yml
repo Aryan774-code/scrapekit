@@ -1,0 +1,43 @@
+# Pages that are not UTF-8: declared in <meta>, in the header, by a byte order mark, wrongly, or not at all.
+#
+#   scrapekit serve examples/shapes/encodings/site --routes examples/shapes/encodings/routes.json     (in another terminal)
+#   scrapekit run examples/shapes/encodings/recipe.yml
+#
+# What a correct run gives is in expected.json next to this file; `python scripts/score_shapes.py`
+# compares. The site is fictional and only ever served on 127.0.0.1.
+
+name: shape_encodings
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+user_agent: scrapekit-shapes/0.3 (local fixture demo)
+
+cache:
+  enabled: false
+
+start_urls:
+  - ${base_url}/cp1252.html
+  - ${base_url}/latin1.html
+  - ${base_url}/sjis.html
+  - ${base_url}/utf16.html
+  - ${base_url}/utf8-bom.html
+  - ${base_url}/latin2.html
+  - ${base_url}/mislabeled.html
+  - ${base_url}/header-wins.html
+  - ${base_url}/gbk.html
+  - ${base_url}/euckr.html
+  - ${base_url}/plain.html
+
+request:
+  rate_limit: 5
+
+items:
+  selector: p.word
+  fields:
+    id:
+      attr: data-id
+    text: {}
+
+output:
+  path: out/shape_encodings.jsonl

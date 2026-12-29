@@ -1,0 +1,45 @@
+{
+  "/start": {
+    "redirect": "/hop-1",
+    "status": 301
+  },
+  "/hop-1": {
+    "redirect": "/hop-2"
+  },
+  "/hop-2": {
+    "redirect": "hop-3",
+    "status": 307
+  },
+  "/hop-3": {
+    "redirect": "/list.html",
+    "status": 308
+  },
+  "/alias": {
+    "redirect": "/list.html",
+    "status": 301
+  },
+  "/go/2": {
+    "redirect": "/d/2.html"
+  },
+  "/go/3": {
+    "redirect": "/loop-a"
+  },
+  "/loop-a": {
+    "redirect": "/loop-b"
+  },
+  "/loop-b": {
+    "redirect": "/loop-a"
+  },
+  "/go/4": {
+    "redirect": "/private/4.html"
+  },
+  "/go/5": {
+    "redirect": "http://elsewhere.test/d/5.html"
+  },
+  "/next": {
+    "redirect": "/list-2.html"
+  },
+  "/back": {
+    "redirect": "/list.html"
+  }
+}

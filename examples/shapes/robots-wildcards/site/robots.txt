@@ -1,0 +1,13 @@
+# Rules for this crawler by name (matched without regard to case), and a closed door for everybody else.
+User-agent: ScrapeKit-Shapes
+Crawl-delay: 2
+Disallow: /*?sort=
+Disallow: /*&sort=
+Disallow: /archive/*/drafts/
+Allow: /archive/2024/drafts/public-
+Disallow: /*.json$
+Disallow: /tmp
+
+User-agent: othercrawler
+User-agent: *
+Disallow: /

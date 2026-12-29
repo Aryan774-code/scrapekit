@@ -1,0 +1,41 @@
+# Broken HTML: unclosed and misnested tags, unquoted attributes, stray end tags, a file cut off mid-tag.
+#
+#   scrapekit serve examples/shapes/broken-html/site     (in another terminal)
+#   scrapekit run examples/shapes/broken-html/recipe.yml
+#
+# What a correct run gives is in expected.json next to this file; `python scripts/score_shapes.py`
+# compares. The site is fictional and only ever served on 127.0.0.1.
+
+name: shape_broken_html
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+user_agent: scrapekit-shapes/0.3 (local fixture demo)
+
+cache:
+  enabled: false
+
+start_urls:
+  - ${base_url}/index.html
+
+request:
+  rate_limit: 4
+
+items:
+  selector: li.item
+  fields:
+    id:
+      attr: data-id
+    name: .name
+    price:
+      selector: .price
+      regex: '(\d+\.\d{2})'
+      type: float
+    url:
+      selector: a
+      attr: href
+      absolute: true
+
+output:
+  path: out/shape_broken_html.jsonl

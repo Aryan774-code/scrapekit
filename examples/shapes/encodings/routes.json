@@ -1,0 +1,12 @@
+{
+  "/sjis.html": {
+    "headers": {
+      "Content-Type": "text/html; charset=Shift_JIS"
+    }
+  },
+  "/header-wins.html": {
+    "headers": {
+      "Content-Type": "text/html; charset=windows-1251"
+    }
+  }
+}

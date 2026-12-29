@@ -1,0 +1,31 @@
+{
+ "note": "",
+ "errors": 0,
+ "blocked": 0,
+ "items": [
+  {
+   "id": "P1",
+   "text": "Post P1"
+  },
+  {
+   "id": "P2",
+   "text": "Post P2"
+  },
+  {
+   "id": "P3",
+   "text": "Post P3"
+  },
+  {
+   "id": "P4",
+   "text": "Post P4"
+  },
+  {
+   "id": "P5",
+   "text": "Post P5"
+  },
+  {
+   "id": "P6",
+   "text": "Post P6"
+  }
+ ]
+}

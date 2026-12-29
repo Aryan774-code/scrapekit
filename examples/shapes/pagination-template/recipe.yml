@@ -1,0 +1,37 @@
+# Counted pages on a site that repeats its last page for every number past the end.
+#
+#   scrapekit serve examples/shapes/pagination-template/site     (in another terminal)
+#   scrapekit run examples/shapes/pagination-template/recipe.yml
+#
+# What a correct run gives is in expected.json next to this file; `python scripts/score_shapes.py`
+# compares. The site is fictional and only ever served on 127.0.0.1.
+
+name: shape_pagination_template
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+user_agent: scrapekit-shapes/0.3 (local fixture demo)
+
+cache:
+  enabled: false
+
+start_urls:
+  - ${base_url}/list/
+
+request:
+  rate_limit: 5
+
+items:
+  selector: article.post
+  fields:
+    id:
+      attr: data-id
+    text: {}
+
+pagination:
+  template: "page-{n}.html"
+  max_pages: 10
+
+output:
+  path: out/shape_pagination_template.jsonl

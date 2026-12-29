@@ -1,0 +1,27 @@
+{
+ "note": "Seven of the twelve start URLs are disallowed. /tmpfile.html is one of them: 'Disallow: /tmp' is a prefix.",
+ "errors": 0,
+ "blocked": 7,
+ "items": [
+  {
+   "id": "w1",
+   "text": "Row w1"
+  },
+  {
+   "id": "w2",
+   "text": "Row w2"
+  },
+  {
+   "id": "w3",
+   "text": "Row w3"
+  },
+  {
+   "id": "w4",
+   "text": "Row w4"
+  },
+  {
+   "id": "w5",
+   "text": "Row w5"
+  }
+ ]
+}

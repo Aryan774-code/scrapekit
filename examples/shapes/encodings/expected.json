@@ -1,0 +1,51 @@
+{
+ "note": "e7 says UTF-8 but is not: the byte that does not fit becomes U+FFFD, as in a browser. e3 and e8 need the Content-Type header from routes.json.",
+ "errors": 0,
+ "blocked": 0,
+ "items": [
+  {
+   "id": "e1",
+   "text": "café “quoted” €5"
+  },
+  {
+   "id": "e2",
+   "text": "naïve ‘single’ – dash"
+  },
+  {
+   "id": "e3",
+   "text": "日本語の本"
+  },
+  {
+   "id": "e4",
+   "text": "UTF-16 ünïcödé ✓"
+  },
+  {
+   "id": "e5",
+   "text": "bom ünïcödé"
+  },
+  {
+   "id": "e6",
+   "text": "Łódź żółw"
+  },
+  {
+   "id": "e7",
+   "text": "caf� bar"
+  },
+  {
+   "id": "e8",
+   "text": "Привет мир"
+  },
+  {
+   "id": "e9",
+   "text": "中文图书"
+  },
+  {
+   "id": "e10",
+   "text": "한국어 책"
+  },
+  {
+   "id": "e11",
+   "text": "plain ünïcödé — ok"
+  }
+ ]
+}

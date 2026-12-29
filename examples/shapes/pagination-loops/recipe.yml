@@ -1,0 +1,39 @@
+# Next links that lead in a circle, to the page itself, and to the same page under another address.
+#
+#   scrapekit serve examples/shapes/pagination-loops/site     (in another terminal)
+#   scrapekit run examples/shapes/pagination-loops/recipe.yml
+#
+# What a correct run gives is in expected.json next to this file; `python scripts/score_shapes.py`
+# compares. The site is fictional and only ever served on 127.0.0.1.
+
+name: shape_pagination_loops
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+user_agent: scrapekit-shapes/0.3 (local fixture demo)
+
+cache:
+  enabled: false
+
+start_urls:
+  - ${base_url}/loop/1.html
+  - ${base_url}/self/1.html
+  - ${base_url}/trap/1.html
+
+request:
+  rate_limit: 5
+
+items:
+  selector: article.post
+  fields:
+    id:
+      attr: data-id
+    text: {}
+
+pagination:
+  next: 'a[rel="next"]'
+  max_pages: 20
+
+output:
+  path: out/shape_pagination_loops.jsonl

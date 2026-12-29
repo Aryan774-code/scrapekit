@@ -1,0 +1,37 @@
+{
+ "note": "",
+ "errors": 0,
+ "blocked": 0,
+ "items": [
+  {
+   "id": "one",
+   "name": "First",
+   "url": "{base}/shop/items/one.html",
+   "stock": 5
+  },
+  {
+   "id": "two",
+   "name": "Second",
+   "url": "{base}/shop/items/two.html",
+   "stock": 0
+  },
+  {
+   "id": "three",
+   "name": "Third",
+   "url": "{base}/shop/items/three.html",
+   "stock": 9
+  },
+  {
+   "id": "four",
+   "name": "Fourth",
+   "url": "{base}/shop/items/four.html",
+   "stock": 12
+  },
+  {
+   "id": "five",
+   "name": "Fifth",
+   "url": "{base}/shop/items/five.html",
+   "stock": 1
+  }
+ ]
+}

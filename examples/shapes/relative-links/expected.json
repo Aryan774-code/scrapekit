@@ -1,0 +1,79 @@
+{
+ "note": "h and i link back to the listing page, which has no .detail element: their code is null.",
+ "errors": 0,
+ "blocked": 0,
+ "items": [
+  {
+   "id": "a",
+   "title": "Plain relative",
+   "url": "{base}/catalog/list/item-a.html",
+   "code": "C-A"
+  },
+  {
+   "id": "b",
+   "title": "Dot slash",
+   "url": "{base}/catalog/list/item-b.html",
+   "code": "C-B"
+  },
+  {
+   "id": "c",
+   "title": "Parent directory",
+   "url": "{base}/catalog/detail/item-c.html",
+   "code": "C-C"
+  },
+  {
+   "id": "d",
+   "title": "Absolute path",
+   "url": "{base}/catalog/detail/item-d.html",
+   "code": "C-D"
+  },
+  {
+   "id": "e",
+   "title": "Encoded space",
+   "url": "{base}/catalog/list/item%20e.html",
+   "code": "C-E"
+  },
+  {
+   "id": "f",
+   "title": "Whitespace around",
+   "url": "{base}/catalog/list/item-f.html",
+   "code": "C-F"
+  },
+  {
+   "id": "g",
+   "title": "Many dot segments",
+   "url": "{base}/catalog/detail/item-g.html",
+   "code": "C-G"
+  },
+  {
+   "id": "h",
+   "title": "Query only",
+   "url": "{base}/catalog/list/page1.html?view=full",
+   "code": null
+  },
+  {
+   "id": "i",
+   "title": "Fragment only",
+   "url": "{base}/catalog/list/page1.html#top",
+   "code": null
+  },
+  {
+   "id": "j",
+   "title": "Second page",
+   "url": "{base}/catalog/list/item-j.html",
+   "code": "C-J"
+  },
+  {
+   "id": "k",
+   "title": "Query and fragment",
+   "url": "{base}/catalog/detail/item-k.html?ref=list#reviews",
+   "code": "C-K"
+  },
+  {
+   "id": "l",
+   "title": "Last page",
+   "url": "{base}/catalog/detail/item-l.html",
+   "code": "C-L"
+  }
+ ]
+}

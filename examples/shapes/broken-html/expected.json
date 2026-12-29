@@ -1,0 +1,49 @@
+{
+ "note": "b5 has no price element; a browser closes each <li> when the next one starts, so it has no price.",
+ "errors": 0,
+ "blocked": 0,
+ "items": [
+  {
+   "id": "b1",
+   "name": "Copper & Kettle",
+   "price": 4.5,
+   "url": "{base}/p/b1"
+  },
+  {
+   "id": "b2",
+   "name": "Unquoted attribute",
+   "price": 12.0,
+   "url": "{base}/p/b2"
+  },
+  {
+   "id": "b3",
+   "name": "Bold never closed",
+   "price": 3.25,
+   "url": "{base}/p/b3"
+  },
+  {
+   "id": "b4",
+   "name": "Tea & Toast italic",
+   "price": 7.0,
+   "url": "{base}/p/b4"
+  },
+  {
+   "id": "b5",
+   "name": "Price on request",
+   "price": null,
+   "url": "{base}/p/b5"
+  },
+  {
+   "id": "b6",
+   "name": "Entity éclair — &unknown; done",
+   "price": 1.1,
+   "url": "{base}/p/b6?a=1&b=2"
+  },
+  {
+   "id": "b7",
+   "name": "Last, the file ends mid-tag",
+   "price": 9.99,
+   "url": "{base}/p/b7"
+  }
+ ]
+}

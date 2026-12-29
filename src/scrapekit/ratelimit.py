@@ -35,6 +35,7 @@ class HostRateLimiter:
         self._default_interval = 1.0 / rate
         self._intervals: dict[str, float] = {}
         self._next_slot: dict[str, float] = {}
+        self._last_slot: dict[str, float] = {}  # the slot handed out most recently
         self._queues: dict[str, asyncio.Lock] = {}
         self._clock = clock
         self._sleep = sleep
@@ -47,15 +48,22 @@ class HostRateLimiter:
         """Widen the gap for ``host`` (for example to honour a Crawl-delay).
 
         The interval can only grow: a robots.txt directive may make scrapekit
-        slower than the recipe asks for, never faster.
+        slower than the recipe asks for, never faster. The slot after the
+        one handed out last moves as well: the request that fetched
+        robots.txt was spaced by the old interval, and the first page must
+        not follow it sooner than the delay robots.txt has just asked for.
         """
         if min_interval > self.interval(host):
             self._intervals[host] = min_interval
+            last = self._last_slot.get(host)
+            if last is not None and last + min_interval > self._next_slot.get(host, float("-inf")):
+                self._next_slot[host] = last + min_interval
 
     def reserve(self, host: str) -> float:
         """Reserve the next slot for ``host`` and return how long to wait for it."""
         now = self._clock()
         slot = max(now, self._next_slot.get(host, now))
+        self._last_slot[host] = slot
         self._next_slot[host] = slot + self.interval(host)
         return slot - now
 

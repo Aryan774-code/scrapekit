@@ -1,0 +1,19 @@
+{
+  "/flaky.html": {
+    "status": 503,
+    "fail_first": 2
+  },
+  "/throttled.html": {
+    "status": 429,
+    "fail_first": 1,
+    "headers": {
+      "Retry-After": "3"
+    }
+  },
+  "/slow.html": {
+    "delay": 5
+  },
+  "/dead.html": {
+    "status": 500
+  }
+}

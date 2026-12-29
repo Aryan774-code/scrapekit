@@ -1,0 +1,46 @@
+# Relative links of every form, in fields and as links to follow.
+#
+#   scrapekit serve examples/shapes/relative-links/site     (in another terminal)
+#   scrapekit run examples/shapes/relative-links/recipe.yml
+#
+# What a correct run gives is in expected.json next to this file; `python scripts/score_shapes.py`
+# compares. The site is fictional and only ever served on 127.0.0.1.
+
+name: shape_relative_links
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+user_agent: scrapekit-shapes/0.3 (local fixture demo)
+
+cache:
+  enabled: false
+
+start_urls:
+  - ${base_url}/catalog/list/page1.html
+
+request:
+  rate_limit: 5
+
+items:
+  selector: div.card
+  fields:
+    id:
+      attr: data-id
+    title: a.more
+    url:
+      selector: a.more
+      attr: href
+      absolute: true
+
+detail:
+  link: a.more
+  selector: .detail
+  fields:
+    code: .code
+
+pagination:
+  next: a.next
+
+output:
+  path: out/shape_relative_links.jsonl

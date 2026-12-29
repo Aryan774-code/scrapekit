@@ -1,0 +1,47 @@
+# <base href>: with dot segments, unusable, and given twice (the first one counts).
+#
+#   scrapekit serve examples/shapes/base-href/site     (in another terminal)
+#   scrapekit run examples/shapes/base-href/recipe.yml
+#
+# What a correct run gives is in expected.json next to this file; `python scripts/score_shapes.py`
+# compares. The site is fictional and only ever served on 127.0.0.1.
+
+name: shape_base_href
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+user_agent: scrapekit-shapes/0.3 (local fixture demo)
+
+cache:
+  enabled: false
+
+start_urls:
+  - ${base_url}/shop/index.html
+
+request:
+  rate_limit: 5
+
+items:
+  selector: div.product
+  fields:
+    id:
+      attr: data-id
+    name: a
+    url:
+      selector: a
+      attr: href
+      absolute: true
+
+detail:
+  link: a
+  fields:
+    stock:
+      selector: .stock
+      type: int
+
+pagination:
+  next: a.next
+
+output:
+  path: out/shape_base_href.jsonl

@@ -1,0 +1,44 @@
+# robots.txt with wildcards, an end anchor, a longer Allow, a group for this crawler by name, and a Crawl-delay.
+#
+#   scrapekit serve examples/shapes/robots-wildcards/site     (in another terminal)
+#   scrapekit run examples/shapes/robots-wildcards/recipe.yml
+#
+# What a correct run gives is in expected.json next to this file; `python scripts/score_shapes.py`
+# compares. The site is fictional and only ever served on 127.0.0.1.
+
+name: shape_robots_wildcards
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+user_agent: scrapekit-shapes/0.3 (local fixture demo)
+
+cache:
+  enabled: false
+
+start_urls:
+  - ${base_url}/list.html
+  - ${base_url}/list.html?sort=price
+  - ${base_url}/list.html?page=2&sort=name
+  - ${base_url}/archive/2023/drafts/a.html
+  - ${base_url}/archive/2024/drafts/public-b.html
+  - ${base_url}/archive/2024/drafts/c.html
+  - ${base_url}/data/items.json
+  - ${base_url}/data/items.json.html
+  - ${base_url}/tmp/x.html
+  - ${base_url}/tmpfile.html
+  - ${base_url}/temp.html
+  - ${base_url}/archive/2023/final/d.html
+
+request:
+  rate_limit: 5        # robots.txt asks for 2 seconds between requests, and that wins
+
+items:
+  selector: div.row
+  fields:
+    id:
+      attr: data-id
+    text: {}
+
+output:
+  path: out/shape_robots_wildcards.jsonl

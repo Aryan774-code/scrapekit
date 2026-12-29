@@ -1,0 +1,35 @@
+{
+ "note": "errors: /dead.html (500 on every attempt), /gone.html (404), /binary.bin (not HTML).",
+ "errors": 3,
+ "blocked": 0,
+ "items": [
+  {
+   "id": "s1",
+   "text": "Entry s1"
+  },
+  {
+   "id": "s2",
+   "text": "Entry s2"
+  },
+  {
+   "id": "s3",
+   "text": "Entry s3"
+  },
+  {
+   "id": "s4",
+   "text": "Entry s4"
+  },
+  {
+   "id": "s5",
+   "text": "Entry s5"
+  },
+  {
+   "id": "s6",
+   "text": "Entry s6"
+  },
+  {
+   "id": "s7",
+   "text": "Entry s7"
+  }
+ ]
+}

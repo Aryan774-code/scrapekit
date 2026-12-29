@@ -1,0 +1,42 @@
+{
+ "note": "r3 redirects in a loop and r5 to another host (2 errors); r4 redirects into /private/ (blocked). /alias and /back lead to a page that was already read and add nothing.",
+ "errors": 2,
+ "blocked": 1,
+ "items": [
+  {
+   "id": "r1",
+   "title": "Row r1",
+   "note": "note 1"
+  },
+  {
+   "id": "r2",
+   "title": "Row r2",
+   "note": "note 2"
+  },
+  {
+   "id": "r3",
+   "title": "Row r3",
+   "note": null
+  },
+  {
+   "id": "r4",
+   "title": "Row r4",
+   "note": null
+  },
+  {
+   "id": "r5",
+   "title": "Row r5",
+   "note": null
+  },
+  {
+   "id": "r6",
+   "title": "Row r6",
+   "note": "note 6"
+  },
+  {
+   "id": "r7",
+   "title": "Row r7",
+   "note": "note 7"
+  }
+ ]
+}

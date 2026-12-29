@@ -1,0 +1,40 @@
+# Pages that fail twice and then work, ask for a pause, answer slowly, never work, are missing, or are not HTML.
+#
+#   scrapekit serve examples/shapes/slow-failing/site --routes examples/shapes/slow-failing/routes.json     (in another terminal)
+#   scrapekit run examples/shapes/slow-failing/recipe.yml
+#
+# What a correct run gives is in expected.json next to this file; `python scripts/score_shapes.py`
+# compares. The site is fictional and only ever served on 127.0.0.1.
+
+name: shape_slow_failing
+
+vars:
+  base_url: http://127.0.0.1:8765
+
+user_agent: scrapekit-shapes/0.3 (local fixture demo)
+
+cache:
+  enabled: false
+
+start_urls:
+  - ${base_url}/a.html
+  - ${base_url}/gone.html
+  - ${base_url}/b.html
+
+request:
+  rate_limit: 2
+  retries: 2
+  backoff: 0.5
+
+items:
+  selector: div.entry
+  fields:
+    id:
+      attr: data-id
+    text: {}
+
+pagination:
+  next: a.next
+
+output:
+  path: out/shape_slow_failing.jsonl
