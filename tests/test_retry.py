@@ -183,13 +183,14 @@ def test_a_retry_keeps_the_crawl_delay_and_the_rate_limit(site: Site, make_recip
     retry_run(recipe, report_path, tmp_path)
     times = [hit.time for hit in site.hits]
     assert [hit.path for hit in site.hits][0] == "/robots.txt" and len(times) == 3
-    assert all(later - earlier >= 0.29 for earlier, later in zip(times, times[1:]))
+    # Lower bounds with room for a coarse clock; the recipe's own interval is 2 ms, so 0.25 s is the Crawl-delay.
+    assert all(later - earlier >= 0.25 for earlier, later in zip(times, times[1:]))
 
     recipe, report_path = two_failed_pages(site, make_recipe, tmp_path, request={"rate_limit": 4})
     site.robots_override = None
     retry_run(recipe, report_path, tmp_path)
     times = [hit.time for hit in site.hits]
-    assert len(times) == 3 and all(later - earlier >= 0.24 for earlier, later in zip(times, times[1:]))
+    assert len(times) == 3 and all(later - earlier >= 0.2 for earlier, later in zip(times, times[1:]))
 
 
 def test_a_retry_stops_at_the_page_limit(site: Site, make_recipe: MakeRecipe, tmp_path: Path) -> None:

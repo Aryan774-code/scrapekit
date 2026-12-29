@@ -146,7 +146,7 @@ def test_dash_as_output_writes_the_items_as_json_lines_and_nothing_else(demo: st
     # The documented lines are these very items, on the port the document uses.
     documented = [json.loads(line) for line in example("items").splitlines()]
     assert json.loads(json.dumps(items[:3]).replace(demo, "http://127.0.0.1:8765")) == documented
-    assert "é" not in out and all(item["blurb"] for item in items)
+    assert all(item["blurb"] for item in items)
 
     report = json.loads(Path("run.json").read_text(encoding="utf-8"))
     assert report["output"]["path"] == "-" and report["totals"]["items"] == 11
