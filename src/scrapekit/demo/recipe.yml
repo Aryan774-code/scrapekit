@@ -1,0 +1,77 @@
+# The recipe for the demo site that ships inside scrapekit.
+#
+#   scrapekit demo-site --port 8765                      (terminal 1; 127.0.0.1 only)
+#   scrapekit run "$(scrapekit demo-recipe --path)"      (terminal 2)
+#
+# It reads the three catalogue pages of the fictional "Paper Lantern Books"
+# site and the detail page of every book. The second start URL is in the part
+# of the site that its robots.txt disallows, so that the run report has
+# something under "blocked". One book has no price and is dropped.
+#
+# Nothing here contacts a real website; `scrapekit demo-site` only ever
+# listens on 127.0.0.1.
+
+name: demo_books
+description: The catalogue and the book pages of the demo site bundled with scrapekit.
+
+vars:
+  base_url: http://127.0.0.1:8765     # override with --var base_url=http://127.0.0.1:PORT
+
+start_urls:
+  - ${base_url}/index.html
+  - ${base_url}/private/staff-picks.html
+
+user_agent: scrapekit-demo/0.4 (bundled demo site on 127.0.0.1)
+
+request:
+  rate_limit: 20       # a local demo; keep this at 1 or 2 for a site you do not run
+  concurrency: 2
+  timeout: 10
+  retries: 2
+  backoff: 0.2
+
+cache:
+  enabled: false       # the demo leaves no cache directory behind
+
+items:
+  selector: article.book
+  fields:
+    sku:
+      attr: data-sku
+    title: h2 a
+    author: .author .name
+    price:
+      selector: .price
+      regex: '(\d+\.\d{2})'
+      type: float
+      required: true
+    in_stock:
+      selector: .stock
+      regex: '\((\d+)\)'
+      type: int
+      default: 0
+    rating:
+      selector: .rating
+      attr: data-rating
+      type: int
+    tags:
+      selector: .tags .tag
+      many: true
+    url:
+      selector: h2 a
+      attr: href
+      absolute: true
+
+detail:
+  link: h2 a
+  selector: article.book-detail
+  fields:
+    blurb: .blurb
+
+pagination:
+  next: a.next
+  max_pages: 10
+
+output:
+  format: jsonl
+  path: out/demo_books.jsonl

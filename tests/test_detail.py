@@ -33,7 +33,8 @@ def test_detail_fields_are_merged_into_every_item(site: Site, make_recipe: MakeR
     assert result.ok and result.detail_problems == []
     assert len(result.items) == 11
     assert result.items[0] == {"sku": "PL-001", "title": "The Quiet Orchard", "price": 12.5,
-                               "blurb": "Placeholder description for the fixture catalogue.",
+                               "blurb": "A widow inherits an apple orchard in the hill country and spends one harvest season "
+                                        "deciding whether to sell it.",
                                "heading": "The Quiet Orchard"}
     assert all(item["heading"] == item["title"] for item in result.items)
     assert site.count("/books/pl-001.html") == 1

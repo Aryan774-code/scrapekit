@@ -61,6 +61,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 scrapekit = ["py.typed"]
+"scrapekit.demo" = ["recipe.yml", "site/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

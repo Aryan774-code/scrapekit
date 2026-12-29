@@ -85,7 +85,9 @@ def test_match_and_limit_narrow_the_urls_down(site: Site, make_recipe: MakeRecip
         "/index.html", "/books/pl-001.html", "/books/pl-002.html", "/books/pl-003.html", "/page-2.html"))),
         "text/xml")
     result = run(sitemap_recipe(make_recipe, site, match="/books/*", limit=2))
-    assert site.paths() == ["/sitemap.xml", "/books/pl-001.html", "/books/pl-002.html"]
+    # The two book pages are requested concurrently, 2 ms apart; the server may see them in either order.
+    assert site.paths()[0] == "/sitemap.xml"
+    assert sorted(site.paths()[1:]) == ["/books/pl-001.html", "/books/pl-002.html"]
     assert [item["sku"] for item in result.items] == ["PL-001", "PL-002"]
 
 
@@ -173,6 +175,7 @@ def test_the_bundled_sitemap_example(serve: Callable[[Path], Site], tmp_path: Pa
     assert "Done: 12 item(s) from 12 page(s)" in out
     rows = [json.loads(line) for line in Path("out/books_sitemap.jsonl").read_text(encoding="utf-8").splitlines()]
     assert rows[0] == {"sku": "PL-001", "title": "The Quiet Orchard", "author": "Mira Halden",
-                       "blurb": "Placeholder description for the fixture catalogue.",
+                       "blurb": "A widow inherits an apple orchard in the hill country and spends one harvest season "
+                                        "deciding whether to sell it.",
                        "source_url": f"{site.base_url}/books/pl-001.html"}
     assert len(rows) == 12

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sitemap of the fictional fixture site. The URLs assume the default port of `scrapekit serve`. -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>http://127.0.0.1:8765/index.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/page-2.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/page-3.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-001.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-002.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-003.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-004.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-005.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-006.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-007.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-008.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-009.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-010.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-011.html</loc></url>
+  <url><loc>http://127.0.0.1:8765/books/pl-012.html</loc></url>
+</urlset>
