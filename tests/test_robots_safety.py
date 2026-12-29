@@ -145,7 +145,9 @@ def test_credentials_found_while_crawling_are_never_written_out(site: Site, make
     result = run_recipe(recipe, report_path=report_path)
 
     assert [page.outcome for page in result.pages] == ["ok", "error"]
-    assert site.paths() == ["/list", "/hop"]  # neither the detail link nor the next link was requested
+    # Two start URLs are requested concurrently: either may arrive first. Neither the detail link nor the next
+    # link was requested.
+    assert sorted(site.paths()) == ["/hop", "/list"]
     assert result.detail_problems[0].url == f"http://***@{host}/books/pl-001.html"
     written = [report_path, *tmp_path.glob("out/*")]
     assert len(written) == 2

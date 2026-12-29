@@ -68,8 +68,10 @@ def test_start_urls_come_from_the_sitemap(site: Site, make_recipe: MakeRecipe, t
     result = run_recipe(recipe, report_path=tmp_path / "run.json")
 
     assert [item["sku"] for item in result.items] == ["PL-002", "PL-001"]  # the order of the sitemap
-    assert site.paths(include_robots=True) == ["/robots.txt", "/sitemap.xml", "/books/pl-002.html",
-                                               "/books/pl-001.html"]
+    # robots.txt, then the sitemap, then the pages. The two pages are requested concurrently, 2 ms apart, so
+    # the server may see them in either order; the order of the items above is what is promised.
+    assert site.paths(include_robots=True)[:2] == ["/robots.txt", "/sitemap.xml"]
+    assert sorted(site.paths()[1:]) == ["/books/pl-001.html", "/books/pl-002.html"]
     assert [(page.kind, page.outcome) for page in result.pages] == [
         ("sitemap", "ok"), ("page", "ok"), ("page", "ok"), ("page", "blocked")]
     assert result.pages[0].detail == "3 of 6 URL(s) kept"

@@ -88,7 +88,7 @@ def test_a_slow_response_is_not_followed_by_a_burst(site: Site, make_recipe: Mak
     site.routes["/slow"] = slow
     starts = [site.url("/slow"), *(site.page(f"/p{n}", book(str(n))) for n in range(4))]
     run(make_recipe(starts, request={"rate_limit": 5, "concurrency": 1}, pagination={"next": None}))
-    times = [hit.time for hit in site.hits]
+    times = sorted(hit.time for hit in site.hits)  # five start URLs: the server need not see them in order
     gaps = [later - earlier for earlier, later in zip(times, times[1:])]
     assert len(gaps) == 5 and min(gaps) >= 0.1, gaps
 

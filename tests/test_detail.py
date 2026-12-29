@@ -55,7 +55,7 @@ def test_detail_pages_are_cached_retried_and_rate_limited(site: Site, make_recip
     first = run(recipe)
     assert [item["blurb"] for item in first.items] == ["Back", "About it."]
     assert first.stats.retries == 1
-    times = [hit.time for hit in site.hits]
+    times = sorted(hit.time for hit in site.hits)  # detail pages are requested concurrently
     assert len(times) == 5 and min(later - earlier for earlier, later in zip(times, times[1:])) >= 0.1
 
     second = run(recipe)
