@@ -38,8 +38,16 @@ files you may have copied from somewhere. It treats both as untrusted.
   messages, logs, the report and the cache show `***@` in their place.
 - **Output.** Files are written atomically. CSV cells can be defused for
   spreadsheets with `output.escape_formulas: true`.
-- **The bundled server** (`scrapekit serve`) listens on 127.0.0.1 only and
-  serves nothing outside the directory it was given.
+- **A run report is input.** `--retry-failed` takes addresses from a report
+  file, so it checks every one of them: it must be a usable http(s) URL on
+  the recipe's `allowed_hosts`, and one address that is not makes the whole
+  report unusable before any request. What passes goes through the same
+  pipeline as any page: robots.txt, the rate limit, `Crawl-delay` and the
+  page limits.
+- **The bundled servers** (`scrapekit serve`, `scrapekit demo-site`) listen
+  on 127.0.0.1 only; neither has an option for another address. `serve`
+  serves nothing outside the directory it was given, and `demo-site` only
+  the demo site inside the package.
 
 ## What it does not protect against
 
@@ -54,6 +62,9 @@ files you may have copied from somewhere. It treats both as untrusted.
 - **Where a recipe writes.** `output.path` and `cache.dir` are any path the
   user running scrapekit may write to; an existing file at the output path
   is replaced. Check them in a recipe you did not write.
+- **A report from somebody else.** Within the recipe's own hosts, a report
+  decides which pages `--retry-failed` asks for (robots.txt permitting).
+  Treat a report you did not write like a recipe you did not write.
 - **The cache directory.** Cached pages are stored unencrypted, and anyone
   who can write to that directory can change what a later run reads.
 - **A password with `/`, `?` or `#` in it.** In a URL the host part ends at

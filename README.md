@@ -53,7 +53,8 @@ runs against a fictional fixture site served from `examples/site` on
   `Last-Modified`.
 - CSV and JSON Lines output, written page by page and swapped into place at
   the end. An interrupted run can be continued with `--resume`.
-- An optional JSON report about every URL of a run.
+- An optional JSON report about every URL of a run, and `--retry-failed` to
+  fetch only the pages that failed in it.
 
 ## Install
 
@@ -86,11 +87,11 @@ the file:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install ./scrapekit-0.3.0-py3-none-any.whl
+pip install ./scrapekit-0.4.0-py3-none-any.whl
 ```
 
-A release has the program but not the example sites; clone the repository to
-follow the tutorial.
+A release has the program and one demo site (`scrapekit demo-site`), but not
+the other example sites; clone the repository to follow the tutorial.
 
 Runtime dependencies: [httpx](https://pypi.org/project/httpx/),
 [beautifulsoup4](https://pypi.org/project/beautifulsoup4/) and
@@ -156,6 +157,8 @@ detail pages, the page limit, and the awkward fixture sites.
   bundled site.
 - [docs/reference.md](docs/reference.md): every command, option, recipe
   setting, exit code, the run report and the library interface.
+- [docs/integration.md](docs/integration.md): running scrapekit from another
+  program: the JSON it prints, the exit codes, the demo site.
 - [docs/troubleshooting.md](docs/troubleshooting.md): the messages you are
   most likely to meet, and what to do.
 - [docs/measurements.md](docs/measurements.md): what was measured and how.
@@ -173,11 +176,37 @@ detail pages, the page limit, and the awkward fixture sites.
 | `scrapekit check RECIPE [--probe]` | validate; optionally test against the first page | 0 valid, 2 invalid, 1 if the probe matched nothing |
 | `scrapekit run RECIPE` | crawl and write the output file | 0 ok, 1 if any page failed or none was fetched, 2 invalid recipe or unwritable output, 130 interrupted |
 | `scrapekit serve DIR [--port N] [--routes FILE]` | serve a directory on 127.0.0.1 for the fixture sites | 2 if it cannot start |
+| `scrapekit demo-site [--port N] [--json]` | serve the demo site inside the package, on 127.0.0.1 only | 0 when stopped, 2 if it cannot start |
+| `scrapekit demo-recipe [--path]` | print the recipe for the demo site | 0 |
 
-`run` takes `--var NAME=VALUE`, `-o PATH`, `-f csv|jsonl`, `--max-pages N`,
-`--max-total-pages N`, `--no-cache`, `--refresh`, `--resume`, `--report PATH`,
+`run` takes `--var NAME=VALUE`, `-o PATH` (`-o -` for standard output),
+`-f csv|jsonl`, `--max-pages N`, `--max-total-pages N`, `--no-cache`,
+`--refresh`, `--resume`, `--report PATH`, `--retry-failed REPORT`, `--json`,
 `-q` and `-v`; all of them are described in the
 [reference](docs/reference.md). `python -m scrapekit` is the same program.
+
+## Using it from another program
+
+```bash
+scrapekit demo-site --port 8765 --json        # in one terminal, or started by your program
+scrapekit run "$(scrapekit demo-recipe --path)" --var base_url=http://127.0.0.1:8765 -o out/demo_books.jsonl --json -q
+```
+
+The first serves a demo site from inside the package on `127.0.0.1` (there
+is no option for another address) and prints its URL as JSON; the second
+scrapes it and prints the run report as one JSON object. Standard output
+then carries only JSON; everything else goes to standard error. `-o -`
+writes the items there instead, as JSON Lines, and `from scrapekit import
+scrape` does it from Python. [docs/integration.md](docs/integration.md) has
+the shapes, the exit codes and a captured example of each.
+
+## Stability
+
+scrapekit stays at 0.x. The JSON shapes and exit codes in
+[docs/integration.md](docs/integration.md) will not change within 0.4.x.
+Everything else may: the text printed for people, recipe defaults, the
+Python interface beyond what that page names, and the files a run keeps
+while it works.
 
 ## How well does it work?
 
@@ -206,9 +235,7 @@ memory figures are in [docs/measurements.md](docs/measurements.md);
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest                 # add --cov=scrapekit for coverage
-python -m ruff check .
-python -m mypy src
+python -m pytest && python -m ruff check . && python -m mypy src
 ```
 
 Unit tests use fake clocks and no sockets. Integration tests serve
@@ -239,10 +266,11 @@ GitHub Release with the wheel and source archive.
   the worst case the items of the whole run are held; put the long chain
   first, or use one start URL per run, if that matters.
 - **Resuming** needs the part file and journal of an interrupted run, the
-  same output path and an unchanged recipe. A run that ended normally, even
-  with failed pages, cannot be resumed and there is no "retry only the
-  failed pages" mode: run it again, and the cache answers the pages that
-  worked.
+  same output path and an unchanged recipe.
+- **`--retry-failed` writes a second file**; it does not merge the retried
+  items into the first output. It retries failed requests only, not pages
+  that were blocked, skipped or left out by the page limit, and not failed
+  sitemap files. It has only been tried against the local fixture sites.
 - **Reaching the page limit keeps items without their detail fields** when
   the limit falls in the middle of a listing page.
 - **`timeout` applies to each network operation**, not to a whole response.
@@ -265,7 +293,7 @@ GitHub Release with the wheel and source archive.
 ## Roadmap
 
 Ideas, none of them implemented: compressed sitemaps (`.xml.gz`), XPath and
-JSON-in-`<script>` extractors, an optional faster parser for large pages.
+JSON-in-`<script>` extractors, a faster parser, merging a retry into its run.
 
 ## License
 

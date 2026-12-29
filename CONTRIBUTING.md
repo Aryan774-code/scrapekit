@@ -52,6 +52,12 @@ python -m build                  # then: python -m twine check dist/*
   settings (a test fails when a command-line option or recipe key is missing
   there), `CHANGELOG.md` for every user-visible change. Do not write test
   counts into the documentation.
+- **The machine contract is `docs/integration.md`.** Its JSON examples are
+  compared with real output by `tests/test_integration_contract.py`. Adding
+  a key is fine; removing one or changing its meaning needs a new
+  `schema_version` and waits for the next minor version.
+- **`src/scrapekit/demo/site` is a copy of `examples/site`.** Change both; a
+  test fails when they differ.
 - The ruff rule set is written out in `pyproject.toml`; please do not widen
   it as part of another change.
 

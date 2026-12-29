@@ -114,9 +114,19 @@ is no part file next to that output path. The output path (`-o`) must be the
 same as in the interrupted run, and a run that ended normally leaves no part
 file.
 
-**Some pages failed and I want only those again.** There is no "retry the
-failed pages" mode. Run the same command again: the pages that worked come
-from the cache without a request, and the failed ones are tried again.
+**Some pages failed and I want only those again.** Run with `--report
+run.json`, then `scrapekit run RECIPE --retry-failed run.json`. The retried
+items go to `<output>.retry.<ext>`; the first output is not changed.
+
+**`error: cannot retry from run.json: its schema_version is null, not 1`.**
+The report was written by scrapekit 0.3 or older. Run the recipe again with
+`--report` to get a report that can be retried from.
+
+**`error: cannot retry from run.json: it names 1 address(es) outside the
+recipe's allowed_hosts`.** The report does not belong to this recipe, the
+recipe's start URLs changed (another port, for example), or the file was
+edited. Nothing was requested. Use the report with the recipe and the
+`--var` values of the run that wrote it.
 
 ## Windows
 

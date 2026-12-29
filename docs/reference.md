@@ -1,8 +1,9 @@
 # Reference
 
-Every command, option, recipe setting and exit code of scrapekit 0.3. The
+Every command, option, recipe setting and exit code of scrapekit 0.4. The
 [tutorial](tutorial.md) is the place to start; this page is for looking
-things up.
+things up. Programs that run scrapekit and read its JSON have a page of
+their own: [integration.md](integration.md).
 
 ## Commands
 
@@ -13,7 +14,9 @@ things up.
 | `scrapekit --version` | print the version |
 | `scrapekit check RECIPE` | validate a recipe; makes no request unless `--probe` is given |
 | `scrapekit run RECIPE` | crawl and write the output file |
-| `scrapekit serve DIRECTORY` | serve a directory on 127.0.0.1, for the bundled fixture sites |
+| `scrapekit serve DIRECTORY` | serve a directory on 127.0.0.1, for the fixture sites of the repository |
+| `scrapekit demo-site [--port N]` | serve the demo site that is installed with scrapekit, on 127.0.0.1 |
+| `scrapekit demo-recipe [--path]` | print the recipe that scrapes the demo site |
 
 ### Options of `check` and `run`
 
@@ -28,6 +31,7 @@ things up.
 | Option | Meaning |
 | --- | --- |
 | `--probe` | also fetch the first page (and the detail page of its first item) through the same polite pipeline as `run`, and show what the selectors match |
+| `--json` | print one JSON object about the recipe (and the probe) to standard output; the text goes to standard error. See [integration.md](integration.md) |
 
 `check` also prints a warning when `user_agent` does not start with a name
 made of letters, `-` or `_`: such a user agent can only be addressed by the
@@ -37,7 +41,7 @@ made of letters, `-` or `_`: such a user agent can only be addressed by the
 
 | Option | Meaning |
 | --- | --- |
-| `-o PATH`, `--output PATH` | override `output.path`; a `.csv` or `.jsonl` extension also sets the format unless `-f` is given |
+| `-o PATH`, `--output PATH` | override `output.path`; a `.csv` or `.jsonl` extension also sets the format unless `-f` is given. `-o -` writes the items to standard output instead, as JSON Lines unless `-f csv` is given, and sends everything else to standard error |
 | `-f csv\|jsonl`, `--format csv\|jsonl` | override `output.format` |
 | `--max-pages N` | override `pagination.max_pages` (pages per start URL), 1 to 100000 |
 | `--max-total-pages N` | override `request.max_total_pages` (pages of every kind in the whole run), 1 to 1000000 |
@@ -45,6 +49,8 @@ made of letters, `-` or `_`: such a user agent can only be addressed by the
 | `--refresh` | ignore cached responses (download again, without asking "has this changed?") but store the fresh ones |
 | `--report PATH` | also write a JSON report about every URL of the run |
 | `--resume` | continue an interrupted run from `<output>.part` instead of starting over |
+| `--retry-failed REPORT` | fetch only the pages that failed in the run that wrote `REPORT` (see [Retrying failed pages](#retrying-failed-pages)) |
+| `--json` | print the run report as one JSON object to standard output; progress goes to standard error |
 | `-q`, `--quiet` | do not print one line per page |
 
 ### Options of `serve`
@@ -56,14 +62,34 @@ made of letters, `-` or `_`: such a user agent can only be addressed by the
 
 The server only ever listens on 127.0.0.1.
 
+### Options of `demo-site` and `demo-recipe`
+
+`scrapekit demo-site` needs no directory: it serves the copy of
+`examples/site` that is part of the installed package, so it also works
+without a clone of the repository.
+
+| Option | Meaning |
+| --- | --- |
+| `--port N` | port to listen on (default 8765; 0 picks a free one). The address is always 127.0.0.1; there is no option for it |
+| `--json` | when the site is ready, print one JSON object with its URL, port and the path of the demo recipe to standard output |
+| `--max-seconds N` | stop by itself after N seconds |
+| `--path` (`demo-recipe`) | print the path of the installed recipe file instead of its text |
+
+`demo-site` ends with exit code 0 when it is stopped (Ctrl+C, SIGTERM,
+Ctrl+Break on Windows, or `--max-seconds`): being stopped is how it is meant
+to end. `scrapekit run "$(scrapekit demo-recipe --path)"` scrapes it.
+
 ### Exit codes
 
-| Code | `check` | `run` | `serve` |
-| --- | --- | --- | --- |
-| 0 | the recipe is valid (and the probe matched an item) | at least one page was fetched and none failed | - |
-| 1 | the probe could not fetch the page or matched nothing | a page failed, or no page was fetched at all | - |
-| 2 | the recipe is invalid, or the arguments are | invalid recipe or arguments, unwritable output or report, a `--resume` that does not fit | the directory, port or routes file cannot be used |
-| 130 | interrupted with Ctrl+C | interrupted with Ctrl+C; the part file is kept | stopped with Ctrl+C, which is how it is meant to end |
+| Code | `check` | `run` | `serve` | `demo-site` |
+| --- | --- | --- | --- | --- |
+| 0 | the recipe is valid (and the probe matched an item) | at least one page was fetched and none failed; or a `--retry-failed` report named no failed page | - | it was stopped |
+| 1 | the probe could not fetch the page or matched nothing | a page failed, or no page was fetched at all | - | - |
+| 2 | the recipe is invalid, or the arguments are | invalid recipe or arguments, unwritable output or report, a `--resume` that does not fit, a report `--retry-failed` cannot use | the directory, port or routes file cannot be used | the port cannot be used |
+| 130 | interrupted with Ctrl+C | interrupted with Ctrl+C; the part file is kept | stopped with Ctrl+C, which is how it is meant to end | - |
+
+`demo-recipe` ends with 0. Code 1 is the "partial result" code: what could
+be fetched was written, and the report says what failed.
 
 A page that robots.txt disallows is reported as blocked and does not make a
 run fail, as long as other pages were fetched. Reaching `max_pages` or
@@ -89,7 +115,7 @@ start_urls:
 #    match: "/books/*"
 #    limit: 500
 
-user_agent: "my-bot/1.0 (contact: me@example.org)" # default: scrapekit/0.3
+user_agent: "my-bot/1.0 (contact: me@example.org)" # default: scrapekit/0.4
 allowed_hosts: []                 # extra hosts pagination/redirects may reach;
                                   # the hosts of start_urls are always allowed
 
@@ -303,14 +329,48 @@ start URLs, pagination and output format must be unchanged as well;
 otherwise `--resume` is an error, and running without it starts over.
 Request settings, `--no-cache` and `--max-total-pages` may differ.
 
-A run that ended normally cannot be resumed, even when pages failed: run it
-again, and the cache answers the pages that worked.
+A run that ended normally cannot be resumed, even when pages failed. Use
+`--retry-failed` for those. The report may not be written to the part file
+or the journal (`<output>.part`, `<output>.resume.jsonl`).
+
+## Retrying failed pages
+
+`scrapekit run RECIPE --report run.json` followed by `scrapekit run RECIPE
+--retry-failed run.json` fetches only what failed in the first run:
+
+- A listing page whose request failed is fetched again, and pagination goes
+  on from it: a failure ends a chain, so the pages behind it were never
+  reached. With a URL template the count carries on at the page's number;
+  with a next link, up to `max_pages` pages are followed from it.
+- A detail page whose request failed is fetched again. Its listing page is
+  read once more for the listing fields (from the cache if the cache is on
+  and the entry is fresh, otherwise with one more request), and only the
+  items that link to a failed detail page are written.
+- Pages that were blocked by robots.txt, skipped, or left out by the page
+  limit are not retried, and neither are failed sitemap files.
+
+The items go to `<output>.retry.<ext>` (`out/books.retry.csv`) unless `-o`
+is given, so the output of the first run stays as it is. Merging the two
+files is left to you; a detail retry writes complete items that replace the
+rows the first run wrote without detail fields.
+
+robots.txt is fetched and obeyed again, and `Crawl-delay`, the rate limit,
+`max_pages` and `max_total_pages` apply as in any run. The report must have
+been written by scrapekit 0.4 for a recipe of the same name, and every
+address in it must be on the recipe's `allowed_hosts`; otherwise the command
+ends with exit code 2 before any request. `--retry-failed` cannot be
+combined with `--resume`. The report of a retry run can be used for another
+retry.
 
 ## Run report
 
 `--report PATH` (or `run_recipe(recipe, report_path=...)`) writes one JSON
-object with `recipe`, `status` (`complete` or `interrupted`), `started_at`
-(UTC), `duration_seconds`, `output`, `totals`, `urls` and `detail_problems`.
+object with `schema_version` (1), `scrapekit_version`, `recipe`, `status`
+(`complete` or `interrupted`), `exit_code`, `started_at` (UTC),
+`duration_seconds`, `output`, `totals`, `urls`, `detail_problems` and
+`retry`. `--json` prints the same object to standard output.
+[integration.md](integration.md) has a complete example and explains every
+key.
 The report is also written when the run is interrupted; `output.partial_path`
 then names the part file. `urls` has one entry per URL, in the order they
 were finished, with redirects listed hop by hop:
@@ -347,7 +407,9 @@ were finished, with redirects listed hop by hop:
   are part of `totals.cache_hits` and of `totals.page_requests`.
 - `seconds` is the time spent on requests, without rate-limit and retry waits.
 - `detail_problems` lists the items kept without detail fields: `item_index`
-  (0-based row of the output), `page_url`, `url` and `reason`.
+  (0-based row of the output), `page_url`, `url`, `reason` and `outcome`
+  (`error` when the request failed, which is what `--retry-failed` picks up;
+  `blocked`, `skipped`, `no_link` or `no_match` otherwise).
 
 ## Routes file
 
@@ -379,6 +441,18 @@ not a web server.
 ## Library
 
 ```python
+from scrapekit import scrape
+
+report = scrape("examples/books.yml", {"base_url": "http://127.0.0.1:8765"})
+print(report["exit_code"], report["totals"]["items"], report["output"]["path"])
+```
+
+`scrape(recipe, variables=None, *, output=None, report_path=None,
+use_cache=True, retry_failed=None)` runs a recipe and returns the run
+report as a `dict`. It is made of the steps below, which give you the
+`CrawlResult` instead:
+
+```python
 from scrapekit import load_recipe, run_recipe
 
 recipe = load_recipe("examples/books.yml", {"base_url": "http://127.0.0.1:8765"})
@@ -394,6 +468,13 @@ run, `report_path=` writes the report. `result.page_limit` and
 `result.pages_left_out` tell whether `request.max_total_pages` cut the run
 short. If the crawl is interrupted, the exception (`KeyboardInterrupt`, for
 example) is passed on after the part file is closed and the report written.
+
+`run_recipe(recipe, retry=load_retry_plan("run.json", recipe))` is
+`--retry-failed`; `run_recipe(recipe, items_out=sys.stdout.buffer)` is
+`-o -`. `build_report(recipe, result)` gives the report of a result, and
+`REPORT_SCHEMA_VERSION` is its `schema_version`. `demo_site(port=0)` is a
+context manager that serves the bundled demo site on 127.0.0.1 and yields
+its URL; `demo_recipe_path()` is the recipe for it.
 
 `scrapekit.crawl(recipe)` is the async equivalent and returns the items
 without writing a file. Errors scrapekit raises on purpose derive from

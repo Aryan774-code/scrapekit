@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.4.0 - 2026-12-29
+
+This release makes scrapekit usable from other programs. Everything new is
+off unless asked for; a recipe run without the new options behaves as in
+0.3.0, apart from the four points below.
+
+### Changed behaviour (read this before upgrading)
+
+- **`-o -` now means standard output**, not a file called `-`. The items are
+  written there as JSON Lines (CSV with `-f csv`) and everything else goes
+  to standard error.
+- **`--report` may no longer name the part file or the journal** of the same
+  run (`<output>.part`, `<output>.resume.jsonl`); that is exit code 2 now.
+  See "Fixed".
+- The run report has five more keys: `schema_version` (1),
+  `scrapekit_version`, `exit_code`, `retry`, and `outcome` in every entry of
+  `detail_problems`. No key was removed or renamed.
+- The default `user_agent` is now `scrapekit/0.4`.
+
+The fixture site `examples/site` has a different blurb for each book (they
+all had the same placeholder text), so a scrape of its detail pages gives
+different `blurb` values than before.
+
+### Added
+
+- **A documented machine contract**, in `docs/integration.md`: what each
+  command prints in a machine mode, with a captured example of each, and
+  the exit codes. The examples are compared with real output by the tests.
+  It will not change within 0.4.x.
+- `scrapekit run --json`: the run report as one JSON object on standard
+  output, progress on standard error.
+- `scrapekit run -o -`: the items as JSON Lines on standard output, page by
+  page.
+- `scrapekit check --json`: the recipe (and the probe) as one JSON object;
+  an invalid recipe gives `"valid": false` with the list of problems.
+- **`scrapekit run --retry-failed REPORT`**: fetch only the pages that
+  failed in an earlier run, from its report. Failed listing pages are
+  fetched again and their chains go on; failed detail pages are fetched
+  again and the items that link to them are written complete. robots.txt,
+  `Crawl-delay`, the rate limit and both page limits apply as in any run.
+  The report is treated as input: it must be a report of this version for
+  this recipe, and one address outside the recipe's `allowed_hosts` makes
+  it unusable before any request. The items go to `<output>.retry.<ext>`.
+- **`scrapekit demo-site`**: serves a demo site that is part of the
+  installed package, on 127.0.0.1 only (there is no option for another
+  address), at a chosen or free port. `--json` prints its URL when it is
+  ready; it ends with exit code 0 when stopped (Ctrl+C, SIGTERM, Ctrl+Break
+  on Windows, or `--max-seconds`). `scrapekit demo-recipe` prints the recipe
+  that scrapes it. No clone of the repository is needed.
+- Python: `scrapekit.scrape()` runs a recipe and returns the run report as a
+  `dict`; `demo_site()`, `demo_recipe_path()`, `load_retry_plan()`,
+  `build_report()` and `REPORT_SCHEMA_VERSION` are exported;
+  `run_recipe()` takes `items_out=` and `retry=`.
+- A "Stability" section in the README.
+
+### Fixed
+
+- **A report written over the part file destroyed an interrupted run.**
+  With `--report out/items.jsonl.part` (or the journal's name), an
+  interruption replaced the items written so far with the report, and
+  `--resume` then built the output on top of it. Found reviewing 0.3.0.
+- A program that stops reading standard output (`scrapekit run -o - | head`)
+  gets one error line and exit code 2 instead of a traceback at exit.
+
 ## 0.3.0 - 2026-12-29
 
 ### Changed behaviour (read this before upgrading)

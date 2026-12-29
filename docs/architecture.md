@@ -41,9 +41,12 @@ URLs before the chains begin, through the same `fetcher.py`.
 | `errors.py` | the exception types |
 | `results.py` | what a crawl returns: items, page outcomes, detail problems |
 | `writers.py` | CSV and JSON Lines output: atomic writes, the part file and its journal |
-| `report.py` | the JSON run report |
+| `report.py` | the JSON run report and its `schema_version` |
+| `retry.py` | `--retry-failed`: checks a report against the recipe and says which pages to fetch again |
+| `api.py` | `scrape()`: load, run and return the report in one call |
+| `demo/` | the demo site and its recipe, installed as package data; a copy of `examples/site` |
 | `devserver.py` | loopback-only static server used by the demo and the tests, with optional per-path routes |
-| `cli.py` | argument parsing and output formatting |
+| `cli.py` | argument parsing and output formatting; in a machine mode only JSON goes to standard output |
 
 Design decisions worth knowing:
 
