@@ -22,7 +22,8 @@ from scrapekit.recipe import parse_recipe
 ROOT = Path(__file__).resolve().parent.parent
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 REFERENCE = (ROOT / "docs" / "reference.md").read_text(encoding="utf-8")
-DOCUMENTS = ["docs/tutorial.md", "docs/reference.md", "docs/troubleshooting.md", "SECURITY.md", "CONTRIBUTING.md"]
+DOCUMENTS = ["docs/tutorial.md", "docs/reference.md", "docs/integration.md", "docs/troubleshooting.md", "SECURITY.md",
+             "CONTRIBUTING.md"]
 DEMO_PORT = 8765  # the port the bundled recipes and the documentation use
 
 
@@ -34,7 +35,7 @@ def subcommands() -> dict[str, argparse.ArgumentParser]:
 
 def test_every_command_line_option_is_in_the_reference() -> None:
     commands = subcommands()
-    assert set(commands) == {"check", "run", "serve"}
+    assert set(commands) == {"check", "run", "serve", "demo-site", "demo-recipe"}
     missing = []
     for name, parser in commands.items():
         assert f"`scrapekit {name} " in REFERENCE
@@ -82,6 +83,12 @@ def test_the_readme_links_to_the_documents_and_stays_short() -> None:
     assert len(README.splitlines()) <= 300
     assert "github.com/Aryan774-code/scrapekit/releases" in README and "Do not `pip install scrapekit` by name" in README
     assert f"scrapekit-{__version__}-py3-none-any.whl" in README
+
+
+def test_the_readme_has_a_stability_section_that_names_the_contract() -> None:
+    section = README.split("## Stability\n", 1)[1].split("\n## ", 1)[0]
+    assert "stays at 0.x" in section and "docs/integration.md" in section and "0.4.x" in section
+    assert __version__.startswith("0.4.")
 
 
 def test_links_between_the_documents_lead_somewhere() -> None:

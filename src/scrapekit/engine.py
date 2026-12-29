@@ -26,21 +26,22 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import httpx
 
 from scrapekit.cache import DiskCache
 from scrapekit.detail import DetailFollower
 from scrapekit.errors import FetchError, PageLimitReached, RobotsDisallowed, ScrapekitError
-from scrapekit.extract import extract_rows, find_next_url, parse_html
+from scrapekit.extract import Row, extract_rows, find_next_url, parse_html
 from scrapekit.fetcher import Fetcher
 from scrapekit.recipe import Recipe
 from scrapekit.report import write_report
 from scrapekit.results import CrawlResult, DetailProblem, PageResult
+from scrapekit.retry import RetryChain, RetryPlan
 from scrapekit.sitemap import sitemap_urls
 from scrapekit.urls import host_of, normalize_url
-from scrapekit.writers import ChainProgress, ItemStream, ResumePoint
+from scrapekit.writers import ChainProgress, HandleStream, ItemStream, ResumePoint, journal_path_for, part_path_for
 
 logger = logging.getLogger(__name__)
 
@@ -177,12 +178,14 @@ async def _crawl(
     stream: ItemStream | None = None,
     resume: ResumePoint | None = None,
     keep_items: bool = True,
+    retry: RetryPlan | None = None,
 ) -> None:
     """Fill ``result`` while crawling, so that it is usable even when the crawl is interrupted.
 
     With a ``stream``, the items of every page are written as soon as the page
     is complete. ``resume`` continues the chains where the journal of an
-    interrupted run left them.
+    interrupted run left them. ``retry`` replaces the start URLs by the pages
+    an earlier run failed on (see :mod:`scrapekit.retry`).
     """
     say = report or (lambda line: None)
     cache = None
@@ -202,9 +205,15 @@ async def _crawl(
             if resume is not None:  # the pages of the interrupted run are part of this run's total
                 fetcher.pages = resume.pages
 
+            plans: list[RetryChain | None]
             if resume is not None:
                 seeds, chains = resume.seeds, resume.chains
                 result.item_count = result.resumed_items = resume.items
+            elif retry is not None:  # no sitemap is read: the pages to fetch are the ones the report names
+                seeds = [plan.url for plan in retry.chains]
+                chains = [ChainProgress(index=plan.index) for plan in retry.chains]
+                if stream is not None:
+                    stream.start(_digest(recipe_fingerprint(recipe) + ":retry"), seeds)
             else:
                 seeds, sitemap_pages = await seed_urls(fetcher, recipe, say)
                 chains = [ChainProgress() for _ in seeds]
@@ -212,12 +221,14 @@ async def _crawl(
                 if stream is not None:
                     stream.start(recipe_fingerprint(recipe), seeds)
 
+            plans = list(retry.chains) if retry is not None and resume is None else [None] * len(seeds)
             collector = _Collector(result, stream, keep_items,
                                    {index for index, chain in enumerate(chains) if chain.done})
             follower = DetailFollower(fetcher, recipe, recipe.detail, say) if recipe.detail else None
             pagination = recipe.pagination
 
-            async def follow_chain(number: int, start_url: str, progress: ChainProgress) -> None:
+            async def follow_chain(number: int, start_url: str, progress: ChainProgress,
+                                   plan: RetryChain | None) -> None:
                 def stop(url: str, outcome: str, reason: str, *, label: str | None = None,
                          logged_as: str = "") -> None:
                     collector.add(number, _Batch(pages=[PageResult(url, outcome, detail=reason)]))
@@ -226,7 +237,12 @@ async def _crawl(
                     say(f"  {outcome:<7}  {url}  [{label or reason}]")
 
                 url: str | None
-                if progress.index:  # resumed: carry on after the last page that was written
+                # A listing page that is only read again for its failed detail pages is not part of any chain:
+                # it neither ends one that reaches it, nor is it left out because one already did.
+                apart = plan is not None and plan.detail_links is not None
+                if plan is not None:  # a retry: the page that failed, wherever it stood in its chain
+                    url, start_url = plan.url, plan.start_url
+                elif progress.index:  # resumed: carry on after the last page that was written
                     url = progress.next_url
                 elif pagination.template:
                     url = pagination.template_url(start_url, 0)
@@ -234,9 +250,10 @@ async def _crawl(
                     url = normalize_url(start_url)
                 previous_hash = progress.previous_hash
                 for index in range(progress.index, pagination.max_pages):
-                    if url is None or url in visited:
+                    if url is None or (url in visited and not apart):
                         break
-                    visited.add(url)
+                    if not apart:
+                        visited.add(url)
                     if host_of(url) not in recipe.allowed_hosts:
                         stop(url, "skipped", "host not in allowed_hosts")
                         break
@@ -255,10 +272,11 @@ async def _crawl(
                         else:
                             stop(url, "error", exc.reason)
                         break
-                    if page.url != url and page.url in visited:
+                    if page.url != url and page.url in visited and not apart:
                         stop(url, "skipped", f"redirects to {page.url}, which was already visited", logged_as=page.url)
                         break
-                    visited.add(page.url)
+                    if not apart:
+                        visited.add(page.url)
                     text_hash = _digest(page.text)
                     if text_hash == previous_hash:  # a site that repeats a page, under a counted or a new address
                         stop(url, "end", "same content as the previous page, taken as the end of the list",
@@ -268,6 +286,8 @@ async def _crawl(
 
                     soup = parse_html(page.text)
                     rows, dropped = extract_rows(soup, recipe, page.url)
+                    if plan is not None and plan.detail_links is not None:
+                        rows, dropped = [row for row in rows if _link_of(row) in plan.detail_links], 0
                     matched = len(rows) + dropped
                     batch = _Batch(pages=[PageResult(page.url, "ok", items=len(rows), from_cache=page.from_cache)],
                                    dropped=dropped, visited=tuple(dict.fromkeys((url, page.url))))
@@ -283,7 +303,9 @@ async def _crawl(
                         batch.pages.extend(details.pages)
                         batch.dropped += details.dropped
 
-                    if pagination.template:
+                    if plan is not None and not plan.follow:
+                        url = None
+                    elif pagination.template:
                         url = pagination.template_url(start_url, index + 1) if matched else None
                     else:
                         url = find_next_url(soup, pagination.next, page.url)
@@ -293,12 +315,13 @@ async def _crawl(
                     if url is not None:
                         logger.info("stopped at pagination.max_pages=%d; next would be %s", pagination.max_pages, url)
 
-            async def run_chain(number: int, start_url: str, progress: ChainProgress) -> None:
-                await follow_chain(number, start_url, progress)
+            async def run_chain(number: int, start_url: str, progress: ChainProgress,
+                                plan: RetryChain | None) -> None:
+                await follow_chain(number, start_url, progress, plan)
                 collector.finish(number)  # not reached when the crawl is cancelled: the chain stays resumable
 
-            await asyncio.gather(*(run_chain(number, url, progress)
-                                   for number, (url, progress) in enumerate(zip(seeds, chains))
+            await asyncio.gather(*(run_chain(number, url, progress, plan)
+                                   for number, (url, progress, plan) in enumerate(zip(seeds, chains, plans))
                                    if not progress.done))
             result.pages_left_out = fetcher.left_out
             if fetcher.left_out:
@@ -306,6 +329,21 @@ async def _crawl(
                     f"{fetcher.left_out} URL(s) were not fetched")
     finally:
         result.duration = time.monotonic() - started
+
+
+def _link_of(row: Row) -> str | None:
+    """The detail link of a listing row in the form it is requested in, or ``None`` when it has no usable one."""
+    try:
+        return normalize_url(row.link) if row.link else None
+    except ValueError:
+        return None
+
+
+def _target(exc: OSError, path: Path, items_out: IO[bytes] | None) -> str:
+    """What a failed write was aimed at, for the error message."""
+    if exc.filename:
+        return str(exc.filename)
+    return "the items to the output stream" if items_out is not None else str(path)
 
 
 def output_fieldnames(recipe: Recipe) -> list[str]:
@@ -337,6 +375,8 @@ def run_recipe(
     report_path: str | Path | None = None,
     resume: bool = False,
     keep_items: bool = True,
+    items_out: IO[bytes] | None = None,
+    retry: RetryPlan | None = None,
 ) -> CrawlResult:
     """Synchronous entry point: crawl and write the output file page by page.
 
@@ -354,17 +394,40 @@ def run_recipe(
     :mod:`scrapekit.report`); ``report`` is the per-page progress callback.
     ``keep_items=False`` leaves ``CrawlResult.items`` empty, so that a large
     crawl does not hold every item in memory; ``item_count`` is still set.
+
+    ``items_out`` is an open binary stream (``sys.stdout.buffer``) that gets
+    the items instead of the output file, page by page; ``output.path`` is
+    then not used, ``CrawlResult.output_path`` stays ``None`` and there is
+    nothing to resume. ``retry`` is the plan :func:`scrapekit.load_retry_plan`
+    made from the report of an earlier run: only the pages that failed there
+    are fetched, and only their items are written.
     """
     say = report or (lambda line: None)
+    if resume and (retry is not None or items_out is not None):
+        raise ScrapekitError("resume cannot be combined with " + ("retry" if retry is not None else "items_out")
+                             + ": a retry run and a run that writes to a stream start from the beginning")
     path = Path(recipe.output.path)
-    _check_writable(path)
+    if items_out is None:
+        _check_writable(path)
     if report_path is not None:
         report_path = Path(report_path)
         _check_writable(report_path)
-        if report_path.resolve() == path.resolve():
-            raise ScrapekitError(f"the report and the output cannot both be written to {path}")
-    stream = ItemStream(path, recipe.output.format, output_fieldnames(recipe),
-                        escape_formulas=recipe.output.escape_formulas)
+        if items_out is None:
+            if report_path.resolve() == path.resolve():
+                raise ScrapekitError(f"the report and the output cannot both be written to {path}")
+            for working_file in (part_path_for(path), journal_path_for(path)):
+                # The run keeps its unfinished items there; a report written over them would be taken for items
+                # by --resume.
+                if report_path.resolve() == working_file.resolve():
+                    raise ScrapekitError(f"{report_path} cannot be the report: the run itself uses that file while "
+                                         f"it writes {path}")
+    stream: ItemStream
+    if items_out is not None:
+        stream = HandleStream(items_out, recipe.output.format, output_fieldnames(recipe),
+                              escape_formulas=recipe.output.escape_formulas)
+    else:
+        stream = ItemStream(path, recipe.output.format, output_fieldnames(recipe),
+                            escape_formulas=recipe.output.escape_formulas)
     point: ResumePoint | None = None
     try:
         if resume:
@@ -385,10 +448,10 @@ def run_recipe(
     except OSError as exc:
         raise ScrapekitError(f"cannot write {exc.filename or stream.part_path}: {exc.strerror or exc}") from exc
 
-    result = CrawlResult()
+    result = CrawlResult(items_on_stdout=items_out is not None, retry=retry.summary() if retry is not None else None)
     try:
         asyncio.run(_crawl(recipe, result, use_cache=use_cache, refresh=refresh, report=report, stream=stream,
-                           resume=point, keep_items=keep_items))
+                           resume=point, keep_items=keep_items, retry=retry))
     except BaseException as exc:  # Ctrl+C included: keep what was written and say so in the report
         stream.close()
         result.interrupted = True
@@ -402,15 +465,17 @@ def run_recipe(
             except OSError:
                 logger.warning("could not write the report to %s", report_path)
         if isinstance(exc, OSError):
-            raise ScrapekitError(f"cannot write {exc.filename or path}: {exc.strerror or exc}") from exc
+            raise ScrapekitError(f"cannot write {_target(exc, path, items_out)}: {exc.strerror or exc}") from exc
         raise
     try:
-        if result.fetched or result.resumed_items:
+        if items_out is not None:
+            stream.commit()
+        elif result.fetched or result.resumed_items:
             result.output_path = stream.commit()
         else:  # keep the output of an earlier run: the site may just be down
             stream.discard()
         if report_path is not None:
             write_report(recipe, result, report_path)
     except OSError as exc:
-        raise ScrapekitError(f"cannot write {exc.filename or path}: {exc.strerror or exc}") from exc
+        raise ScrapekitError(f"cannot write {_target(exc, path, items_out)}: {exc.strerror or exc}") from exc
     return result

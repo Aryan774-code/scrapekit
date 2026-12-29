@@ -42,6 +42,11 @@ class _Lookup:
     values: dict[str, Any] | None = None
     problem: str | None = None  # why there are no values; None = a required field was missing
 
+    @property
+    def outcome(self) -> str:
+        """The ``outcome`` of a :class:`DetailProblem` for this page."""
+        return "no_match" if self.page.outcome == "ok" else self.page.outcome
+
 
 class DetailFollower:
     """Completes listing rows for one crawl and remembers which detail pages were already read."""
@@ -67,15 +72,17 @@ class DetailFollower:
 
         for row, (url, problem) in zip(rows, links):
             values = None
+            outcome = "no_link"
             if url is not None:
                 lookup = self._lookups[url].result()
-                values, problem = lookup.values, lookup.problem
+                values, problem, outcome = lookup.values, lookup.problem, lookup.outcome
             if values is None and problem is None:
                 batch.dropped += 1
                 continue
             if values is None:
                 batch.problems.append(DetailProblem(len(batch.items), page_url,
-                                                    redact_url(row.link) if row.link else None, problem or ""))
+                                                    redact_url(row.link) if row.link else None, problem or "",
+                                                    outcome))
                 values = {spec.name: None for spec in self._spec.fields}
             batch.items.append({**row.item, **values})
         return batch

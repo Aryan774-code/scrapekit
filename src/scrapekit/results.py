@@ -30,6 +30,10 @@ class DetailProblem:
     page_url: str  # the listing page the item was found on
     url: str | None  # the detail link, None when the item has none
     reason: str
+    #: What happened to the detail page: "error" (the request failed; ``run --retry-failed`` fetches it again),
+    #: "blocked" (robots.txt), "skipped" (host not allowed, or the page limit), "no_link" (no usable link) or
+    #: "no_match" (the page was read, but ``detail.selector`` matched nothing).
+    outcome: str = ""
 
 
 @dataclass
@@ -53,6 +57,9 @@ class CrawlResult:
     partial_path: Path | None = None  # where the items of an interrupted run are
     page_limit: int | None = None  # request.max_total_pages of the run
     pages_left_out: int = 0  # URLs that were not requested because that limit was used up
+    items_on_stdout: bool = False  # the items went to a stream (``scrapekit run -o -``), not to a file
+    #: Set by a retry run (``run_recipe(retry=...)``): the report it works from and what it took from it.
+    retry: dict[str, Any] | None = None
 
     def _urls(self, outcome: str) -> list[str]:
         return [page.url for page in self.pages if page.outcome == outcome]
@@ -77,6 +84,9 @@ class CrawlResult:
         """True when at least one page was fetched and none failed.
 
         A page blocked by robots.txt is not a failure by itself. A run that got
-        no page at all is one: the site may be down.
+        no page at all is one: the site may be down. The exception is a retry
+        run whose report names no failed page: it has nothing to do.
         """
+        if self.retry is not None and not self.retry["pages"] and not self.retry["detail_pages"]:
+            return not self.errors  # a retry of a report without failed pages has nothing to fetch
         return bool(self.fetched) and not self.errors

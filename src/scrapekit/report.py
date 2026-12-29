@@ -8,23 +8,45 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from scrapekit._version import __version__
 from scrapekit.recipe import Recipe
 from scrapekit.results import CrawlResult
 from scrapekit.writers import write_atomically
 
 
+#: Version of the report's shape. It changes when a key is removed or changes its meaning, not when one is added.
+REPORT_SCHEMA_VERSION = 1
+
+
+def exit_code_of(result: CrawlResult) -> int:
+    """The exit code ``scrapekit run`` ends with for ``result``: 0, 1 (a page failed or none was fetched) or 130."""
+    if result.interrupted:
+        return 130
+    return 0 if result.ok else 1
+
+
 def build_report(recipe: Recipe, result: CrawlResult) -> dict[str, Any]:
-    """Describe a finished crawl as JSON-compatible data."""
+    """Describe a finished crawl as JSON-compatible data.
+
+    This is the object ``scrapekit run --report PATH`` writes and ``scrapekit
+    run --json`` prints; ``docs/integration.md`` describes every key.
+    """
     pages = [record for record in result.urls if record.kind != "robots"]
     outcomes = Counter(record.outcome for record in pages)
     stats = result.stats
+    output_path = str(result.output_path) if result.output_path else None
+    if output_path is None and result.items_on_stdout and (result.fetched or result.item_count):
+        output_path = "-"
     return {
+        "schema_version": REPORT_SCHEMA_VERSION,
+        "scrapekit_version": __version__,
         "recipe": recipe.name,
         "status": "interrupted" if result.interrupted else "complete",
+        "exit_code": exit_code_of(result),
         "started_at": result.started_at.isoformat(timespec="seconds") if result.started_at else None,
         "duration_seconds": round(result.duration, 3),
         "output": {
-            "path": str(result.output_path) if result.output_path else None,
+            "path": output_path,
             "format": recipe.output.format,
             "partial_path": str(result.partial_path) if result.partial_path else None,
         },
@@ -45,6 +67,7 @@ def build_report(recipe: Recipe, result: CrawlResult) -> dict[str, Any]:
         },
         "urls": [{**asdict(record), "seconds": round(record.seconds, 4)} for record in result.urls],
         "detail_problems": [asdict(problem) for problem in result.detail_problems],
+        "retry": result.retry,
     }
 
 

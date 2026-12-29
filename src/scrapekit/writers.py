@@ -17,7 +17,7 @@ import os
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import IO, Any, BinaryIO
 
 LIST_SEPARATOR = " | "
 FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -311,3 +311,49 @@ class ItemStream:
         self.close()
         self.part_path.unlink(missing_ok=True)
         self.journal_path.unlink(missing_ok=True)
+
+
+class HandleStream(ItemStream):
+    """Writes items page by page to an open binary stream, such as standard output.
+
+    There is no part file and no journal, so such a run cannot be resumed.
+    Every page is flushed, so a program reading the other end of a pipe gets
+    the items while the crawl runs.
+    """
+
+    def __init__(self, handle: IO[bytes], output_format: str, fieldnames: Sequence[str], *,
+                 escape_formulas: bool = False) -> None:
+        super().__init__("-", output_format, fieldnames, escape_formulas=escape_formulas)
+        self._handle = handle
+
+    def check_writable(self) -> None:
+        return None
+
+    def has_leftovers(self) -> bool:
+        return False
+
+    def start(self, fingerprint: str, seeds: Sequence[str]) -> None:
+        self.items = 0
+        self._handle.write(header_bytes(self.fieldnames, self.output_format))
+        self._handle.flush()
+
+    def resume(self, fingerprint: str) -> ResumePoint | None:
+        return None
+
+    def write_page(self, chain: int, items: Sequence[dict[str, Any]], *, visited: Sequence[str],
+                   next_url: str | None, index: int, previous_hash: str = "") -> None:
+        for item in items:
+            self._handle.write(row_bytes(item, self.fieldnames, self.output_format,
+                                         escape_formulas=self.escape_formulas))
+        self._handle.flush()
+        self.items += len(items)
+
+    def close(self) -> None:
+        return None
+
+    def commit(self) -> Path:
+        self._handle.flush()
+        return self.path
+
+    def discard(self) -> None:
+        return None
