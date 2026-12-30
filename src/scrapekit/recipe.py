@@ -643,6 +643,13 @@ def _parse_output(value: Any, recipe_name: str, problems: list[str]) -> OutputSp
         problems.append(f"output.format must be one of {', '.join(OUTPUT_FORMATS)}")
         output_format = "csv"
     if path is None:
+        # The name becomes a file name here. With a separator in it, such as
+        # "../../x", the file would land outside "out" without the recipe
+        # having an output.path that a reader could notice.
+        if "/" in recipe_name or "\\" in recipe_name:
+            problems.append("'name' must not contain '/' or '\\' unless output.path is set, "
+                            "because the output file is named after it")
+            recipe_name = "items"
         path = f"out/{recipe_name}.{output_format}"
     return OutputSpec(format=output_format, path=path,
                       include_source=_boolean(section, "include_source", False, "output", problems),
