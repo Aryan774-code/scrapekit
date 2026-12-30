@@ -103,7 +103,7 @@ invalid regular expressions and unusable URLs are reported together, before
 any request is made.
 
 ```yaml
-name: books                       # optional, defaults to the file name
+name: books                       # optional, defaults to the file name; no "/" or "\" without output.path
 description: Free text.
 
 vars:                             # ${name} placeholders; override with --var name=value
