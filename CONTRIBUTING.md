@@ -71,4 +71,5 @@ robots.txt are deliberately not part of this tool.
 The version is written once, in `src/scrapekit/_version.py`. Pushing a tag
 `vX.Y.Z` that matches it makes `.github/workflows/release.yml` build the
 distributions and publish a GitHub Release with the matching section of
-`CHANGELOG.md` as its notes. Releases are not uploaded to PyPI.
+`CHANGELOG.md` as its notes. The whole test workflow runs on the tag first; if
+anything fails, nothing is published. Releases are not uploaded to PyPI.
