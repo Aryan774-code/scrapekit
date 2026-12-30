@@ -55,7 +55,7 @@ without `--json`. `-q` leaves out the line per page on standard error.
 ```json
 {
   "schema_version": 1,
-  "scrapekit_version": "0.4.0",
+  "scrapekit_version": "0.4.1",
   "recipe": "demo_books",
   "status": "complete",
   "exit_code": 0,

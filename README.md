@@ -87,7 +87,7 @@ the file:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install ./scrapekit-0.4.0-py3-none-any.whl
+pip install ./scrapekit-0.4.1-py3-none-any.whl
 ```
 
 A release has the program and one demo site (`scrapekit demo-site`), but not
