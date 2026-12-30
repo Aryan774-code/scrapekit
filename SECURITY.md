@@ -61,7 +61,9 @@ files you may have copied from somewhere. It treats both as untrusted.
   where links and redirects lead, not what a start URL may be.
 - **Where a recipe writes.** `output.path` and `cache.dir` are any path the
   user running scrapekit may write to; an existing file at the output path
-  is replaced. Check them in a recipe you did not write.
+  is replaced. Check them in a recipe you did not write. Without `output.path`
+  the file is always directly inside `out`: a recipe whose `name` contains
+  `/` or `\` is refused.
 - **A report from somebody else.** Within the recipe's own hosts, a report
   decides which pages `--retry-failed` asks for (robots.txt permitting).
   Treat a report you did not write like a recipe you did not write.

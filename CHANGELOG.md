@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **A recipe's `name` can no longer lead the output out of the `out` folder.**
+  Without `output.path` the file is named after the recipe, so
+  `name: ../../x` wrote two folders further up. A name containing `/` or `\`
+  is now an error unless the recipe sets `output.path`.
+
 ## 0.4.0 - 2026-12-29
 
 This release makes scrapekit usable from other programs. Everything new is

@@ -186,3 +186,22 @@ def test_bundled_recipes_are_valid_and_point_at_loopback(name: str) -> None:
     assert recipe.start_urls or recipe.sitemaps
     assert all(url.startswith("http://127.0.0.1:") for url in recipe.start_urls)
     assert all(spec.site.startswith("http://127.0.0.1:") for spec in recipe.sitemaps)
+
+
+@pytest.mark.parametrize("name", ["../../escaped", "a/b", "/etc/cron.d/x", r"..\..\escaped", r"C:\x"])
+def test_a_name_cannot_lead_the_output_out_of_its_folder(name: str) -> None:
+    recipe = {**yaml.safe_load(MINIMAL), "name": name}
+    with pytest.raises(RecipeError) as excinfo:
+        parse_recipe(recipe)
+    assert excinfo.value.problems == [
+        "'name' must not contain '/' or '\\' unless output.path is set, because the output file is named after it"
+    ]
+    # With a path of its own the name is only a label.
+    recipe["output"] = {"path": "out/x.csv"}
+    assert (parse_recipe(recipe).name, parse_recipe(recipe).output.path) == (name, "out/x.csv")
+
+
+def test_a_name_from_a_variable_is_checked_after_it_is_filled_in() -> None:
+    text = "name: ${section}\nvars: {section: books}\n" + MINIMAL
+    assert parse(text).output.path == "out/books.csv"
+    assert len(problems(text, variables={"section": "../x"})) == 1
