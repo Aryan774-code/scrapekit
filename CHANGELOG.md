@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.4.2 - 2027-01-01
+
+### Changes you may notice
+
+- **A retry run writes a new file every time.** When `out/books.retry.csv`
+  exists, the next retry writes `out/books.retry2.csv`, then
+  `out/books.retry3.csv`. `scrape(retry_failed=...)` without `output` now
+  writes these files too, as the command does, and no longer the recipe's
+  own output. `output.path` in the report is the file that was written.
+- **A resumed run can end with exit code 1** where it ended with 0: it now
+  counts the pages that failed before the interruption.
+- Pages that say `gb2312`, `gbk`, `shift_jis`, `euc-kr`, `iso-8859-9` or
+  `tis-620` can give different text than before, where there were `�`
+  characters or wrong ones. Pages already in the cache keep their old text
+  until they expire or `--refresh` is used.
+
+### Fixed
+
+- **A retry could overwrite items.** From Python (`scrape` and `run_recipe`)
+  it replaced the output of the first run by the few retried items, and on
+  the command line a second retry replaced the file of the first one. An
+  output you name yourself (`-o`, `output=`) is still written as given;
+  `run_recipe` takes `output=` for that.
+- **`--resume` forgot what had failed.** A listing or detail page that failed
+  before the interruption was missing from the report of the resumed run,
+  which ended with exit code 0, so `--retry-failed` had nothing to fetch. The
+  journal now notes every failure, and the resumed run reports them. They are
+  not requested again. Journals of 0.4.1 can still be resumed.
+- **`--retry-failed` ignored `--max-pages`** when it looked for the place of
+  a failed page in a URL template. It fetched that page and not the pages
+  behind it, and ended with exit code 0. A note now says so when the place
+  of a page is still unknown.
+- **Encoding names mean what they mean in a browser**, in the `Content-Type`
+  header and in `<meta>`. Pages labelled `gb2312` or `shift_jis` often use
+  characters from the larger encodings GB 18030 and windows-31j, which came
+  out as `�`; `x-sjis` and `x-gbk` were not known at all.
+- The release workflow accepts a release that was already published by hand:
+  it leaves it as it is and only adds the files it lacks.
+
 ## 0.4.1 - 2026-12-31
 
 ### Security
