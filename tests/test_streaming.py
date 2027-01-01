@@ -15,6 +15,7 @@ from scrapekit.cli import main
 from scrapekit.engine import run_recipe
 from scrapekit.errors import ScrapekitError
 from scrapekit.recipe import Recipe
+from scrapekit.retry import plan_retry
 from scrapekit.writers import ItemStream, journal_path_for, part_path_for, write_items
 
 MakeRecipe = Callable[..., Recipe]
@@ -179,6 +180,104 @@ def test_resume_keeps_start_url_order_and_adds_no_duplicates(site: Site, make_re
     result = run_recipe(recipe, resume=True)
     assert Path(recipe.output.path).read_bytes() == Path(reference.output.path).read_bytes()
     assert (result.item_count, result.resumed_items) == (13, 4)  # 3 x 4 from the catalogue, then "Single"
+
+
+SERVER_ERROR = (500, {"Content-Type": "text/plain"}, "server error")
+
+
+def resumed_run(recipe: Recipe, tmp_path: Path, interrupt: str) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+    """Interrupt a run of ``recipe`` and resume it: both reports, and the progress lines of the second run."""
+    report_path, lines = tmp_path / "run.json", []
+    with pytest.raises(KeyboardInterrupt):
+        run_recipe(recipe, report=interrupt_at(interrupt), report_path=report_path)
+    first = json.loads(report_path.read_text(encoding="utf-8"))
+    run_recipe(recipe, resume=True, report=lines.append, report_path=report_path)
+    return first, json.loads(report_path.read_text(encoding="utf-8")), lines
+
+
+def test_a_resumed_run_still_knows_which_listing_pages_failed(site: Site, make_recipe: MakeRecipe,
+                                                              tmp_path: Path) -> None:
+    site.redirect("/a", "/a2")
+    site.routes["/a2"] = SERVER_ERROR
+    site.page("/c", book("C"))
+    recipe = make_recipe([site.url("/a"), site.page("/b", book("B") + '<a class="next" href="/c">next</a>')],
+                         request={"retries": 0, "concurrency": 1},
+                         cache={"enabled": False}, output={"path": str(tmp_path / "items.jsonl"), "format": "jsonl"})
+    first, second, lines = resumed_run(recipe, tmp_path, "/c")
+
+    assert site.count("/a") == site.count("/a2") == 1  # not asked for again
+    failed = [entry for entry in first["urls"] if entry["outcome"] == "error"]
+    assert [entry["url"] for entry in failed] == [site.url("/a2")]
+    assert [entry for entry in second["urls"] if entry["outcome"] == "error"] == failed
+    assert (second["status"], second["exit_code"], second["totals"]["error"]) == ("complete", 1, 1)
+    assert "1 page(s) that failed before the interruption are not fetched again now" in lines[1]
+    assert [row["title"] for row in jsonl(tmp_path / "items.jsonl")] == ["B", "C"]
+    plan = plan_retry(second, recipe)
+    assert [chain.url for chain in plan.chains] == [site.url("/a2")] and plan.pages == 1
+
+
+def test_a_resumed_run_still_knows_which_detail_pages_failed(site: Site, make_recipe: MakeRecipe,
+                                                             tmp_path: Path) -> None:
+    for number in (1, 3, 4):
+        site.page(f"/d{number}", f"<p class='blurb'>about {number}</p>")
+    site.routes["/d2"] = SERVER_ERROR
+    urls = [site.page("/a", book("One", "/d1") + book("Two", "/d2") + book("No link", "mailto:a@b.example")
+                      + '<a class="next" href="/b">next</a>')]
+    site.page("/b", book("Three", "/d3") + '<a class="next" href="/c">next</a>')
+    site.page("/c", book("Four", "/d4") + book("Two again", "/d2"))
+    settings: dict[str, Any] = {"detail": {"link": "h2 a", "fields": {"blurb": ".blurb"}},
+                                "request": {"retries": 0, "concurrency": 1}, "cache": {"enabled": False},
+                                "items": {"fields": {"title": "h2 a"}}}
+    recipe = make_recipe(urls, **settings, output={"path": str(tmp_path / "items.jsonl"), "format": "jsonl"})
+    reference = make_recipe(urls, **settings, output={"path": str(tmp_path / "all.jsonl"), "format": "jsonl"})
+    run_recipe(reference, report_path=tmp_path / "all.json")
+    whole = json.loads((tmp_path / "all.json").read_text(encoding="utf-8"))
+    site.hits.clear()
+
+    _, second, _ = resumed_run(recipe, tmp_path, "fetched  " + site.url("/c"))
+    assert site.count("/d2") == 1  # not even for the item of /c that links to it as well
+    assert second["detail_problems"] == whole["detail_problems"] and len(whole["detail_problems"]) == 3
+    assert [problem["item_index"] for problem in second["detail_problems"]] == [1, 2, 5]
+    assert (second["exit_code"], second["totals"]["error"], second["totals"]["items_without_detail"]) == (1, 1, 3)
+    assert (tmp_path / "items.jsonl").read_bytes() == (tmp_path / "all.jsonl").read_bytes()
+    assert plan_retry(second, recipe).chains == plan_retry(whole, recipe).chains != []
+
+
+def test_a_failure_survives_two_interruptions_and_a_failed_sitemap_one(site: Site, make_recipe: MakeRecipe,
+                                                                       tmp_path: Path) -> None:
+    site.robots_override = (200, f"User-agent: *\nSitemap: {site.url('/broken-sitemap.xml')}\n")
+    for path in ("/broken-sitemap.xml", "/a"):
+        site.routes[path] = SERVER_ERROR
+    starts = [site.url("/a"), *(site.page(f"/p{n}", book(str(n))) for n in range(3))]
+    recipe = make_recipe([*starts, {"sitemap": site.base_url}], request={"retries": 0, "concurrency": 1},
+                         pagination={"next": None}, cache={"enabled": False})
+    report_path = tmp_path / "run.json"
+    for page, resume in (("/p1", False), ("/p2", True)):
+        with pytest.raises(KeyboardInterrupt):
+            run_recipe(recipe, report=interrupt_at(page), resume=resume, report_path=report_path)
+        interrupted = json.loads(report_path.read_text(encoding="utf-8"))
+        assert interrupted["totals"]["error"] == 2
+    result = run_recipe(recipe, resume=True, report_path=report_path)
+    assert (site.count("/a"), site.count("/broken-sitemap.xml"), result.item_count) == (1, 1, 3)
+    assert sorted((page.kind, page.url) for page in result.errors) == [
+        ("page", site.url("/a")), ("sitemap", site.url("/broken-sitemap.xml"))]
+    plan = plan_retry(json.loads(report_path.read_text(encoding="utf-8")), recipe)
+    assert (plan.pages, plan.sitemaps_not_retried) == (1, 1)
+
+
+def test_a_journal_of_an_older_version_can_be_resumed(tmp_path: Path) -> None:
+    path = tmp_path / "items.jsonl"
+    part_path_for(path).write_bytes(b'{"title": "a", "n": 1}\n')
+    journal_path_for(path).write_text("\n".join(json.dumps(entry) for entry in [  # as scrapekit 0.4.1 writes it
+        {"scrapekit_journal": 1, "fingerprint": "f", "seeds": ["http://a.test/1", "http://b.test/1"], "size": 0},
+        {"chain": 0, "done": True},
+        {"chain": 1, "visited": ["http://b.test/1"], "next": "http://b.test/2", "index": 1, "hash": "", "items": 1,
+         "size": 23}]) + "\n", encoding="utf-8")
+    stream = ItemStream(path, "jsonl", FIELDS)
+    point = stream.resume("f")
+    stream.close()
+    assert point is not None and (point.items, point.failed, point.problems) == (1, [], [])
+    assert [(chain.done, chain.next_url) for chain in point.chains] == [(True, None), (False, "http://b.test/2")]
 
 
 def test_resume_refuses_a_changed_recipe_and_starts_over_without_a_journal(site: Site, make_recipe: MakeRecipe) -> None:

@@ -142,6 +142,37 @@ def test_a_page_of_a_url_template_is_continued_at_its_number(site: Site, make_re
     assert [item["title"] for item in result.items] == ["Book 2", "Book 3"]  # and "stop: 3" still holds
 
 
+# -- what is written ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("call", ["scrape", "run_recipe"])
+def test_a_retry_from_python_never_replaces_a_file_it_was_not_told_to(site: Site, make_recipe: MakeRecipe,
+                                                                      tmp_path: Path, call: str) -> None:
+    recipe = jsonl_recipe(make_recipe, tmp_path, [site.url("/index.html")], cache={"enabled": False},
+                          items={"fields": {"sku": {"attr": "data-sku"}}})
+    site.routes["/page-3.html"] = SERVER_ERROR
+    report_path, _ = first_run(recipe, tmp_path)
+    del site.routes["/page-3.html"]
+    out = tmp_path / "out"
+
+    def retry(**named: Any) -> str:
+        if call == "scrape":
+            return str(scrape(recipe, retry_failed=report_path, **named)["output"]["path"])
+        _, retried = retry_run(recipe, report_path, tmp_path, **named)
+        return str(retried["output"]["path"])
+
+    written = [retry(), retry(), retry()]
+    assert written == [str(out / name) for name in ("items.retry.jsonl", "items.retry2.jsonl", "items.retry3.jsonl")]
+    assert len(jsonl(out / "items.jsonl")) == 8  # the first run
+    assert all([item["sku"] for item in jsonl(Path(path))] == ["PL-009", "PL-010", "PL-011", "PL-012"]
+               for path in written)
+
+    assert retry(output=out / "items.jsonl") == str(out / "items.jsonl")  # named by the caller: used as given
+    assert len(jsonl(out / "items.jsonl")) == 4
+    assert sorted(path.name for path in out.iterdir()) == [
+        "items.jsonl", "items.retry.jsonl", "items.retry2.jsonl", "items.retry3.jsonl"]
+
+
 # -- a retry is as polite as any other run ----------------------------------------------------
 
 
@@ -351,6 +382,54 @@ def test_the_command_line_retries_into_a_file_of_its_own(site: Site, tmp_path: P
     assert main(["run", "shop.yml", "--retry-failed", "second.json", "-o", "out/third.jsonl"]) == 0
     assert "Nothing to retry: second.json names no failed page" in capsys.readouterr().out
     assert site.hits == [] and not Path("out/third.jsonl").exists()
+
+
+def test_a_second_retry_keeps_the_items_of_the_first(site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("shop.yml").write_text(RECIPE.format(base=site.base_url), encoding="utf-8")
+    for path in ("/page-2.html", "/page-3.html"):
+        site.routes[path] = SERVER_ERROR
+    assert main(["run", "shop.yml", "--report", "first.json", "-q"]) == 1
+    del site.routes["/page-2.html"]
+    assert main(["run", "shop.yml", "--retry-failed", "first.json", "--report", "second.json", "-q"]) == 1
+    del site.routes["/page-3.html"]
+    assert main(["run", "shop.yml", "--retry-failed", "second.json", "--report", "third.json", "-q"]) == 0
+    assert f"Wrote {Path('out/shop.retry2.jsonl')}" in capsys.readouterr().out
+    assert json.loads(Path("third.json").read_text(encoding="utf-8"))["output"]["path"] == str(
+        Path("out/shop.retry2.jsonl"))
+    files = ("out/shop.jsonl", "out/shop.retry.jsonl", "out/shop.retry2.jsonl")
+    assert [item["sku"] for name in files for item in jsonl(Path(name))] == [f"PL-{n:03d}" for n in range(1, 13)]
+
+    assert main(["run", "shop.yml", "--retry-failed", "second.json", "-o", "out/shop.retry.jsonl", "-q"]) == 0
+    assert len(jsonl(Path("out/shop.retry.jsonl"))) == 4  # named with -o: used as given
+    assert not Path("out/shop.retry3.jsonl").exists()
+
+
+def test_max_pages_of_the_command_line_counts_for_the_place_of_a_failed_page(
+        site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.chdir(tmp_path)
+    for number in range(1, 6):
+        site.page(f"/list?page={number}", book(f"Book {number}"))
+    site.page("/list?page=6", "<p>no more</p>")
+    recipe = RECIPE.replace("/index.html", "/list").replace(
+        "pagination: {{next: a.next}}", 'pagination: {{template: "?page={{n}}", max_pages: 2}}')
+    Path("shop.yml").write_text(recipe.format(base=site.base_url), encoding="utf-8")
+    working = site.routes["/list?page=4"]
+    site.routes["/list?page=4"] = SERVER_ERROR
+    assert main(["run", "shop.yml", "--max-pages", "50", "--report", "first.json", "-q"]) == 1
+    site.routes["/list?page=4"] = working
+
+    def retry(*arguments: str) -> tuple[list[str], str]:
+        site.hits.clear()
+        assert main(["run", "shop.yml", "--retry-failed", "first.json", *arguments]) == 0
+        return [hit.target for hit in site.hits if hit.path == "/list"], capsys.readouterr().out
+
+    fetched, out = retry("--max-pages", "50")
+    assert fetched == ["/list?page=4", "/list?page=5", "/list?page=6"] and "  note  " not in out
+    fetched, out = retry()
+    assert fetched == ["/list?page=4"]
+    assert "note     1 failed listing page(s) are not among the pages that pagination.template gives" in out
 
 
 def test_retry_failed_and_resume_do_not_go_together(site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
