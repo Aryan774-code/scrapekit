@@ -18,7 +18,7 @@ from typing import Any
 
 from scrapekit.errors import FetchError, PageLimitReached, RobotsDisallowed
 from scrapekit.extract import Row, base_url_of, extract_fields, parse_html
-from scrapekit.fetcher import Fetcher
+from scrapekit.fetcher import Fetcher, UrlRecord
 from scrapekit.recipe import DetailSpec, Recipe
 from scrapekit.results import DetailProblem, PageResult
 from scrapekit.urls import host_of, normalize_url, redact_url
@@ -32,6 +32,7 @@ class DetailBatch:
     dropped: int = 0  # the detail page was read, but a required detail field has no value
     pages: list[PageResult] = field(default_factory=list)  # detail pages first requested by this batch
     problems: list[DetailProblem] = field(default_factory=list)
+    failed: list[UrlRecord] = field(default_factory=list)  # the failed requests behind ``problems``
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class _Lookup:
     page: PageResult
     values: dict[str, Any] | None = None
     problem: str | None = None  # why there are no values; None = a required field was missing
+    record: UrlRecord | None = None  # the log entry of a request that failed
 
     @property
     def outcome(self) -> str:
@@ -56,19 +58,32 @@ class DetailFollower:
         self._recipe = recipe
         self._spec = spec
         self._say = say
-        self._lookups: dict[str, asyncio.Task[_Lookup]] = {}
+        self._lookups: dict[str, asyncio.Future[_Lookup]] = {}
+
+    def recall(self, problems: Sequence[DetailProblem]) -> None:
+        """Take over the detail pages that failed before an interruption: they are not requested again."""
+        for problem in problems:
+            if problem.outcome != "error" or problem.url is None:
+                continue
+            try:
+                url = normalize_url(problem.url)
+            except ValueError:
+                continue
+            self._lookups[url] = asyncio.get_running_loop().create_future()
+            self._lookups[url].set_result(_Lookup(PageResult(url, "error", detail=problem.reason, kind="detail"),
+                                                  problem=problem.reason))
 
     async def complete(self, rows: Sequence[Row], page_url: str) -> DetailBatch:
         """Fetch the detail pages of ``rows`` (found on ``page_url``) and merge their fields."""
         batch = DetailBatch()
         links = [self._usable_link(row, page_url) for row in rows]
-        new: list[asyncio.Task[_Lookup]] = []
+        new: list[asyncio.Future[_Lookup]] = []
         for url, _ in links:
             if url is not None and url not in self._lookups:
                 self._lookups[url] = asyncio.create_task(self._look_up(url))
                 new.append(self._lookups[url])
         await asyncio.gather(*(self._lookups[url] for url, _ in links if url is not None))
-        batch.pages = [task.result().page for task in new]
+        batch.pages = [lookup.result().page for lookup in new]
 
         for row, (url, problem) in zip(rows, links):
             values = None
@@ -76,6 +91,8 @@ class DetailFollower:
             if url is not None:
                 lookup = self._lookups[url].result()
                 values, problem, outcome = lookup.values, lookup.problem, lookup.outcome
+                if lookup.record is not None and lookup.record not in batch.failed:
+                    batch.failed.append(lookup.record)
             if values is None and problem is None:
                 batch.dropped += 1
                 continue
@@ -114,7 +131,8 @@ class DetailFollower:
             return _Lookup(PageResult(url, "blocked", detail=exc.reason, kind="detail"), problem=exc.reason)
         except FetchError as exc:
             self._say(f"  error    {url}  [{exc.reason}]")
-            return _Lookup(PageResult(url, "error", detail=exc.reason, kind="detail"), problem=exc.reason)
+            return _Lookup(PageResult(url, "error", detail=exc.reason, kind="detail"), problem=exc.reason,
+                           record=exc.record)
 
         self._say(f"  detail   {page.url}  [{'cache' if page.from_cache else page.status}]")
         result = PageResult(page.url, "ok", from_cache=page.from_cache, kind="detail")
