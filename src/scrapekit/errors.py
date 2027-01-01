@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scrapekit.fetcher import UrlRecord
 
 
 class ScrapekitError(Exception):
@@ -31,6 +35,7 @@ class FetchError(ScrapekitError):
         self.url = url
         self.reason = reason
         self.status = status
+        self.record: UrlRecord | None = None  # the entry of the failed request in ``Fetcher.log``
         super().__init__(f"{url}: {reason}")
 
 

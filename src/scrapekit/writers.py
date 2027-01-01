@@ -15,9 +15,12 @@ import io
 import json
 import os
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import IO, Any, BinaryIO
+
+from scrapekit.fetcher import UrlRecord
+from scrapekit.results import DetailProblem
 
 LIST_SEPARATOR = " | "
 FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -131,6 +134,8 @@ class ResumePoint:
     visited: set[str] = field(default_factory=set)
     items: int = 0
     pages: int = 0  # listing pages in the part file; they count towards request.max_total_pages
+    failed: list[UrlRecord] = field(default_factory=list)  # requests that failed, each once
+    problems: list[DetailProblem] = field(default_factory=list)  # items in the part file without detail fields
 
 
 def part_path_for(path: Path) -> Path:
@@ -143,14 +148,21 @@ def journal_path_for(path: Path) -> Path:
     return path.with_name(f"{path.name}.resume.jsonl")
 
 
+def _failures(failed: Sequence[UrlRecord], problems: Sequence[DetailProblem] = ()) -> dict[str, Any]:
+    """What a journal line says about failures: nothing when there are none."""
+    entry = {"failed": [asdict(record) for record in failed], "problems": [asdict(problem) for problem in problems]}
+    return {key: value for key, value in entry.items() if value}
+
+
 class ItemStream:
     """Appends items page by page to ``<path>.part`` and renames it to ``path`` at the end.
 
     The part file is always a valid prefix of the final file: whole lines
     only, starting with the CSV header. After every page one line goes into
-    the journal ``<path>.resume.jsonl`` saying how long the part file is now
-    and where each chain continues. :meth:`resume` reads that journal back and
-    cuts the part file to the last length the journal vouches for.
+    the journal ``<path>.resume.jsonl`` saying how long the part file is now,
+    where each chain continues and what failed. :meth:`resume` reads that
+    journal back and cuts the part file to the last length the journal vouches
+    for.
     """
 
     def __init__(self, path: str | Path, output_format: str, fieldnames: Sequence[str], *,
@@ -191,8 +203,11 @@ class ItemStream:
         except OSError:
             return False
 
-    def start(self, fingerprint: str, seeds: Sequence[str]) -> None:
-        """Begin a new part file and journal, replacing whatever an earlier run left."""
+    def start(self, fingerprint: str, seeds: Sequence[str], *, failed: Sequence[UrlRecord] = ()) -> None:
+        """Begin a new part file and journal, replacing whatever an earlier run left.
+
+        ``failed`` are the requests that already failed while the start URLs were looked up.
+        """
         self.path.parent.mkdir(parents=True, exist_ok=True)
         header = header_bytes(self.fieldnames, self.output_format)
         self._part = self.part_path.open("wb")
@@ -202,7 +217,7 @@ class ItemStream:
         self.items = 0
         self._journal = self.journal_path.open("wb")
         self._note({"scrapekit_journal": JOURNAL_VERSION, "fingerprint": fingerprint, "seeds": list(seeds),
-                    "size": self._size})
+                    "size": self._size, **_failures(failed)})
 
     def resume(self, fingerprint: str) -> ResumePoint | None:
         """Continue the part file of an interrupted run.
@@ -221,11 +236,18 @@ class ItemStream:
             return None
         point = ResumePoint(seeds=seeds, chains=[ChainProgress() for _ in seeds])
         size = head.get("size")
+        failed: dict[tuple[str, str], UrlRecord] = {}  # a detail page is noted with every page that links to it
         try:
+            for entry in entries:  # journals of scrapekit 0.4.1 and older name no failures
+                for record in (UrlRecord(**fields) for fields in entry.get("failed", ())):
+                    failed[record.kind, record.url] = record
+                point.problems.extend(DetailProblem(**fields) for fields in entry.get("problems", ()))
+            point.failed.extend(failed.values())
             for entry in entries[1:]:
                 chain = point.chains[entry["chain"]]
                 if entry.get("done"):
                     chain.done = True
+                    point.visited.update(entry.get("visited", ()))
                     continue
                 chain.index, chain.next_url = int(entry["index"]), entry["next"]
                 chain.previous_hash = str(entry.get("hash") or "")
@@ -265,8 +287,9 @@ class ItemStream:
     # -- writing -----------------------------------------------------------
 
     def write_page(self, chain: int, items: Sequence[dict[str, Any]], *, visited: Sequence[str],
-                   next_url: str | None, index: int, previous_hash: str = "") -> None:
-        """Append the items of one finished page and note the progress of its chain."""
+                   next_url: str | None, index: int, previous_hash: str = "", failed: Sequence[UrlRecord] = (),
+                   problems: Sequence[DetailProblem] = ()) -> None:
+        """Append the items of one finished page and note the progress of its chain and what failed on it."""
         if self._part is None:
             raise RuntimeError("ItemStream.start() or resume() must be called first")
         data = b"".join(row_bytes(item, self.fieldnames, self.output_format, escape_formulas=self.escape_formulas)
@@ -276,11 +299,12 @@ class ItemStream:
         self._size += len(data)
         self.items += len(items)
         self._note({"chain": chain, "visited": list(visited), "next": next_url, "index": index,
-                    "hash": previous_hash, "items": len(items), "size": self._size})
+                    "hash": previous_hash, "items": len(items), "size": self._size, **_failures(failed, problems)})
 
-    def finish_chain(self, chain: int) -> None:
-        """Note that the chain of one start URL will not produce anything more."""
-        self._note({"chain": chain, "done": True})
+    def finish_chain(self, chain: int, *, failed: Sequence[UrlRecord] = (), visited: Sequence[str] = ()) -> None:
+        """Note that the chain of one start URL will not produce anything more, and the failure that ended it."""
+        self._note({"chain": chain, "done": True, **({"visited": list(visited)} if visited else {}),
+                    **_failures(failed)})
 
     def _note(self, entry: dict[str, Any]) -> None:
         if self._journal is not None:
@@ -332,7 +356,7 @@ class HandleStream(ItemStream):
     def has_leftovers(self) -> bool:
         return False
 
-    def start(self, fingerprint: str, seeds: Sequence[str]) -> None:
+    def start(self, fingerprint: str, seeds: Sequence[str], *, failed: Sequence[UrlRecord] = ()) -> None:
         self.items = 0
         self._handle.write(header_bytes(self.fieldnames, self.output_format))
         self._handle.flush()
@@ -341,7 +365,8 @@ class HandleStream(ItemStream):
         return None
 
     def write_page(self, chain: int, items: Sequence[dict[str, Any]], *, visited: Sequence[str],
-                   next_url: str | None, index: int, previous_hash: str = "") -> None:
+                   next_url: str | None, index: int, previous_hash: str = "", failed: Sequence[UrlRecord] = (),
+                   problems: Sequence[DetailProblem] = ()) -> None:
         for item in items:
             self._handle.write(row_bytes(item, self.fieldnames, self.output_format,
                                          escape_formulas=self.escape_formulas))

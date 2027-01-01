@@ -34,11 +34,11 @@ from scrapekit.cache import DiskCache
 from scrapekit.detail import DetailFollower
 from scrapekit.errors import FetchError, PageLimitReached, RobotsDisallowed, ScrapekitError
 from scrapekit.extract import Row, extract_rows, find_next_url, parse_html
-from scrapekit.fetcher import Fetcher
+from scrapekit.fetcher import Fetcher, UrlRecord
 from scrapekit.recipe import Recipe
 from scrapekit.report import write_report
 from scrapekit.results import CrawlResult, DetailProblem, PageResult
-from scrapekit.retry import RetryChain, RetryPlan
+from scrapekit.retry import RetryChain, RetryPlan, retry_output_path
 from scrapekit.sitemap import sitemap_urls
 from scrapekit.urls import host_of, normalize_url
 from scrapekit.writers import ChainProgress, HandleStream, ItemStream, ResumePoint, journal_path_for, part_path_for
@@ -59,6 +59,7 @@ class _Batch:
     items: list[dict[str, Any]] = field(default_factory=list)
     dropped: int = 0
     problems: list[DetailProblem] = field(default_factory=list)  # item_index counts within this batch
+    failed: list[UrlRecord] = field(default_factory=list)  # the requests that failed
     progress: ChainProgress | None = None  # where the chain stands after this page; None for a page without items
     visited: tuple[str, ...] = ()
 
@@ -75,6 +76,7 @@ class _Collector:
         self._noted = set(finished)  # ... and whose end is already in the journal
         self._waiting: dict[int, list[_Batch]] = {}
         self._front = 0  # the first chain that is not finished; only its batches go straight out
+        self._failure: _Batch | None = None  # the failed request that ended the chain at the front
         self._advance()
 
     def add(self, chain: int, batch: _Batch) -> None:
@@ -90,7 +92,9 @@ class _Collector:
     def _advance(self) -> None:
         while self._front in self._finished:
             if self._stream is not None and self._front not in self._noted:
-                self._stream.finish_chain(self._front)
+                failure = self._failure or _Batch()
+                self._stream.finish_chain(self._front, failed=failure.failed, visited=failure.visited)
+            self._failure = None
             self._front += 1
             for batch in self._waiting.pop(self._front, ()):
                 self._apply(self._front, batch)
@@ -98,16 +102,20 @@ class _Collector:
     def _apply(self, chain: int, batch: _Batch) -> None:
         result = self._result
         offset = result.item_count
-        result.detail_problems.extend(replace(problem, item_index=problem.item_index + offset)
-                                      for problem in batch.problems)
+        problems = [replace(problem, item_index=problem.item_index + offset) for problem in batch.problems]
+        result.detail_problems.extend(problems)
         result.pages.extend(batch.pages)
         result.dropped += batch.dropped
         result.item_count += len(batch.items)
         if self._keep_items:
             result.items.extend(batch.items)
-        if self._stream is not None and batch.progress is not None:
+        if batch.progress is None:
+            if batch.failed:
+                self._failure = batch  # noted together with the end of the chain
+        elif self._stream is not None:
             self._stream.write_page(chain, batch.items, visited=batch.visited, next_url=batch.progress.next_url,
-                                    index=batch.progress.index, previous_hash=batch.progress.previous_hash)
+                                    index=batch.progress.index, previous_hash=batch.progress.previous_hash,
+                                    failed=batch.failed, problems=problems)
 
 
 def _digest(text: str) -> str:
@@ -184,7 +192,8 @@ async def _crawl(
 
     With a ``stream``, the items of every page are written as soon as the page
     is complete. ``resume`` continues the chains where the journal of an
-    interrupted run left them. ``retry`` replaces the start URLs by the pages
+    interrupted run left them; what had failed by then is not requested again
+    but is part of the result. ``retry`` replaces the start URLs by the pages
     an earlier run failed on (see :mod:`scrapekit.retry`).
     """
     say = report or (lambda line: None)
@@ -209,6 +218,10 @@ async def _crawl(
             if resume is not None:
                 seeds, chains = resume.seeds, resume.chains
                 result.item_count = result.resumed_items = resume.items
+                fetcher.log.extend(resume.failed)
+                result.pages.extend(PageResult(record.url, "error", detail=record.detail, kind=record.kind)
+                                    for record in resume.failed)
+                result.detail_problems.extend(resume.problems)
             elif retry is not None:  # no sitemap is read: the pages to fetch are the ones the report names
                 seeds = [plan.url for plan in retry.chains]
                 chains = [ChainProgress(index=plan.index) for plan in retry.chains]
@@ -219,19 +232,24 @@ async def _crawl(
                 chains = [ChainProgress() for _ in seeds]
                 result.pages.extend(sitemap_pages)
                 if stream is not None:
-                    stream.start(recipe_fingerprint(recipe), seeds)
+                    stream.start(recipe_fingerprint(recipe), seeds,
+                                 failed=[record for record in fetcher.log
+                                         if record.kind == "sitemap" and record.outcome == "error"])
 
             plans = list(retry.chains) if retry is not None and resume is None else [None] * len(seeds)
             collector = _Collector(result, stream, keep_items,
                                    {index for index, chain in enumerate(chains) if chain.done})
             follower = DetailFollower(fetcher, recipe, recipe.detail, say) if recipe.detail else None
+            if follower is not None and resume is not None:
+                follower.recall(resume.problems)
             pagination = recipe.pagination
 
             async def follow_chain(number: int, start_url: str, progress: ChainProgress,
                                    plan: RetryChain | None) -> None:
                 def stop(url: str, outcome: str, reason: str, *, label: str | None = None,
-                         logged_as: str = "") -> None:
-                    collector.add(number, _Batch(pages=[PageResult(url, outcome, detail=reason)]))
+                         logged_as: str = "", failed: UrlRecord | None = None) -> None:
+                    collector.add(number, _Batch(pages=[PageResult(url, outcome, detail=reason)],
+                                                 failed=[failed] if failed else [], visited=(url,)))
                     if outcome in ("skipped", "end"):  # the fetcher does not know about these decisions
                         fetcher.note(logged_as or url, "page", outcome, reason)
                     say(f"  {outcome:<7}  {url}  [{label or reason}]")
@@ -270,7 +288,7 @@ async def _crawl(
                         if pagination.template and pagination.stop is None and index > 0 and exc.status in END_STATUSES:
                             stop(url, "end", f"{exc.reason}, taken as the end of the list", logged_as=exc.url)
                         else:
-                            stop(url, "error", exc.reason)
+                            stop(url, "error", exc.reason, failed=exc.record)
                         break
                     if page.url != url and page.url in visited and not apart:
                         stop(url, "skipped", f"redirects to {page.url}, which was already visited", logged_as=page.url)
@@ -299,7 +317,7 @@ async def _crawl(
                         batch.items = [row.item for row in rows]
                     else:
                         details = await follower.complete(rows, page.url)
-                        batch.items, batch.problems = details.items, details.problems
+                        batch.items, batch.problems, batch.failed = details.items, details.problems, details.failed
                         batch.pages.extend(details.pages)
                         batch.dropped += details.dropped
 
@@ -377,6 +395,7 @@ def run_recipe(
     keep_items: bool = True,
     items_out: IO[bytes] | None = None,
     retry: RetryPlan | None = None,
+    output: str | Path | None = None,
 ) -> CrawlResult:
     """Synchronous entry point: crawl and write the output file page by page.
 
@@ -401,12 +420,20 @@ def run_recipe(
     nothing to resume. ``retry`` is the plan :func:`scrapekit.load_retry_plan`
     made from the report of an earlier run: only the pages that failed there
     are fetched, and only their items are written.
+
+    ``output`` is a file to write instead of ``output.path``, in the format
+    of the recipe; an existing file is replaced. Without it a
+    retry run never replaces a file: when ``output.path`` exists, it writes to
+    the next free name beside it (``items.retry.csv``, ``items.retry2.csv``,
+    ...). ``CrawlResult.output_path`` is the file that was written.
     """
     say = report or (lambda line: None)
     if resume and (retry is not None or items_out is not None):
         raise ScrapekitError("resume cannot be combined with " + ("retry" if retry is not None else "items_out")
                              + ": a retry run and a run that writes to a stream start from the beginning")
-    path = Path(recipe.output.path)
+    path = Path(recipe.output.path if output is None else output)
+    if retry is not None and output is None and path.is_file():
+        path = Path(retry_output_path(path))
     if items_out is None:
         _check_writable(path)
     if report_path is not None:
@@ -440,6 +467,9 @@ def run_recipe(
                 say(f"  note     nothing to resume for {path}; starting from the beginning")
             else:
                 say(f"  resumed  {stream.part_path}  [{point.items} item(s) from the interrupted run]")
+                if point.failed:
+                    say(f"  note     {len(point.failed)} page(s) that failed before the interruption are not fetched "
+                        "again now; they are in the report, for --retry-failed")
         elif stream.has_leftovers():
             say(f"  note     starting over; {stream.part_path} from an interrupted run is replaced "
                 "(use --resume to continue it)")

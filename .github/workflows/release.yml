@@ -60,4 +60,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/* --title "scrapekit $VERSION" --notes-file release-notes.md --verify-tag
+        run: |
+          # A release published by hand keeps its title, notes and files; only the
+          # files it lacks are added. A draft does not count as published.
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft) && [ "$draft" = "false" ]; then
+            echo "::notice::release $TAG is already published"
+            attached=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            for file in dist/*; do
+              if grep -qxF -- "$(basename "$file")" <<< "$attached"; then
+                echo "$file is already attached"
+              else
+                gh release upload "$TAG" "$file"
+              fi
+            done
+          else
+            gh release create "$TAG" dist/* --title "scrapekit $VERSION" --notes-file release-notes.md --verify-tag
+          fi

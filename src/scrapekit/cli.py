@@ -34,7 +34,7 @@ from scrapekit.extract import extract_rows, find_next_url, parse_html
 from scrapekit.fetcher import Fetcher
 from scrapekit.recipe import MAX_PAGES, MAX_TOTAL_PAGES, OUTPUT_FORMATS, FieldSpec, Recipe, load_recipe
 from scrapekit.report import REPORT_SCHEMA_VERSION, build_report
-from scrapekit.retry import load_retry_plan
+from scrapekit.retry import load_retry_plan, retry_output_path
 from scrapekit.robots import product_token
 from scrapekit.urls import normalize_url
 from scrapekit.writers import part_path_for
@@ -269,12 +269,6 @@ def cmd_check(args: argparse.Namespace) -> int:
     return code
 
 
-def _retry_output_path(path: str) -> str:
-    """Where a retry run writes by default: ``out/books.csv`` -> ``out/books.retry.csv``."""
-    original = Path(path)
-    return str(original.with_name(f"{original.stem}.retry{original.suffix}"))
-
-
 def cmd_run(args: argparse.Namespace) -> int:
     """Run a recipe and write its output file."""
     to_stdout = args.output == "-"
@@ -287,17 +281,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     # In a machine mode standard output belongs to the JSON; what is meant for people goes to standard error.
     say = _to_stderr if (args.json or to_stdout) else _to_stdout
     recipe = load_recipe(args.recipe, parse_vars(args.var))
-    retry = load_retry_plan(args.retry_failed, recipe) if args.retry_failed else None
-    output = recipe.output
-    if to_stdout:  # JSON Lines unless -f says otherwise; the recipe's own format is for its own file
-        recipe = replace(recipe, output=replace(output, format=args.format or "jsonl"))
-    elif args.output or args.format or retry is not None:
-        path = args.output or (_retry_output_path(output.path) if retry is not None else output.path)
-        output_format = args.format or output.format
-        if args.output and not args.format:  # follow the extension of an overridden path when it is a known one
-            suffix = path.rsplit(".", 1)[-1].lower() if "." in path else ""
-            output_format = suffix if suffix in OUTPUT_FORMATS else output_format
-        recipe = replace(recipe, output=replace(output, path=path, format=output_format))
     if args.max_pages is not None:
         if not 1 <= args.max_pages <= MAX_PAGES:
             raise ScrapekitError(f"--max-pages must be between 1 and {MAX_PAGES}")
@@ -306,6 +289,18 @@ def cmd_run(args: argparse.Namespace) -> int:
         if not 1 <= args.max_total_pages <= MAX_TOTAL_PAGES:
             raise ScrapekitError(f"--max-total-pages must be between 1 and {MAX_TOTAL_PAGES}")
         recipe = replace(recipe, request=replace(recipe.request, max_total_pages=args.max_total_pages))
+    # After the overrides: the place of a failed page in a URL template depends on max_pages.
+    retry = load_retry_plan(args.retry_failed, recipe) if args.retry_failed else None
+    output = recipe.output
+    if to_stdout:  # JSON Lines unless -f says otherwise; the recipe's own format is for its own file
+        recipe = replace(recipe, output=replace(output, format=args.format or "jsonl"))
+    elif args.output or args.format or retry is not None:
+        path = args.output or (retry_output_path(output.path) if retry is not None else output.path)
+        output_format = args.format or output.format
+        if args.output and not args.format:  # follow the extension of an overridden path when it is a known one
+            suffix = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+            output_format = suffix if suffix in OUTPUT_FORMATS else output_format
+        recipe = replace(recipe, output=replace(output, path=path, format=output_format))
 
     count = len(recipe.start_urls)
     sitemaps = f" + {len(recipe.sitemaps)} sitemap source{'s' if len(recipe.sitemaps) != 1 else ''}"
@@ -320,11 +315,16 @@ def cmd_run(args: argparse.Namespace) -> int:
         if retry.unusable:
             say(f"  note     {retry.unusable} failed entr{'y has' if retry.unusable == 1 else 'ies have'} no usable "
                 "address and cannot be retried")
+        if retry.unplaced:
+            say(f"  note     {retry.unplaced} failed listing page(s) are not among the pages that pagination.template "
+                "gives up to max_pages; they are fetched, but not the pages behind them. If the first run used "
+                "--max-pages, use it here too")
     try:
         result = run_recipe(recipe, use_cache=not args.no_cache, refresh=args.refresh,
                             report=None if args.quiet else say, report_path=args.report,
                             resume=args.resume, keep_items=False,
-                            items_out=_stdout_bytes() if to_stdout else None, retry=retry)
+                            items_out=_stdout_bytes() if to_stdout else None, retry=retry,
+                            output=recipe.output.path)
     except KeyboardInterrupt:
         partial = part_path_for(Path(recipe.output.path))
         if not to_stdout and partial.is_file() and retry is not None:

@@ -55,7 +55,7 @@ without `--json`. `-q` leaves out the line per page on standard error.
 ```json
 {
   "schema_version": 1,
-  "scrapekit_version": "0.4.1",
+  "scrapekit_version": "0.4.2",
   "recipe": "demo_books",
   "status": "complete",
   "exit_code": 0,
@@ -128,12 +128,12 @@ without `--json`. `-q` leaves out the line per page on standard error.
 | `totals.urls` | entries of `urls` that are not robots.txt files; the sum of the six outcome counts |
 | `totals.ok` | **pages fetched** (listing pages, detail pages and sitemap files; from the network or the cache) |
 | `totals.blocked` | **pages skipped because of robots.txt** (disallowed, robots.txt unreadable, or a `Crawl-delay` above `request.max_crawl_delay`) |
-| `totals.error` | **pages that failed** (after the retries the recipe allows) |
+| `totals.error` | **pages that failed** (after the retries the recipe allows); after `--resume`, those that failed before the interruption are included |
 | `totals.redirect`, `totals.skipped`, `totals.end` | redirect hops; URLs not followed (host not allowed, already visited); pagination that ran past the last page |
 | `totals.page_requests`, `totals.robots_requests`, `totals.retries` | HTTP requests sent for pages and for robots.txt, retries included; how many of them were retries |
 | `totals.cache_hits`, `totals.revalidated` | pages answered from the cache; how many of those the server confirmed with 304 |
 | `totals.max_total_pages`, `totals.urls_not_fetched` | the run-wide page limit, and the number of URLs left out because of it (those have no entry in `urls`) |
-| `urls[]` | one entry per URL, in the order they were finished; a redirect gives one entry per hop |
+| `urls[]` | one entry per URL, in the order they were finished; a redirect gives one entry per hop. After `--resume` the list begins with the pages that failed before the interruption; the others of that run are not listed again |
 | `urls[].kind` | `page` (listing page), `detail`, `sitemap` or `robots` |
 | `urls[].outcome` | `ok`, `redirect`, `blocked`, `error`, `skipped` or `end` |
 | `urls[].status` | last HTTP status, `null` when nothing was requested |
@@ -189,7 +189,11 @@ or the saved output of `--json`):
 
 The items go to a file of their own: `<output>.retry.<ext>` beside the
 recipe's output (`out/books.csv` gives `out/books.retry.csv`) unless `-o`
-is given. The output of the first run is not changed; merging is up to you.
+is given. When that file exists, from an earlier retry, the next free name is
+used: `out/books.retry2.csv`, `out/books.retry3.csv` and so on. Read
+`output.path` from the report to know which one it was. A file named with
+`-o` is replaced. The output of the first run is not changed; merging is up
+to you.
 
 A retry run is as polite as any other: robots.txt is read again and obeyed,
 `Crawl-delay` and the rate limit apply, and so do `request.max_total_pages`
@@ -363,7 +367,8 @@ print(report["exit_code"], report["totals"]["items"], report["output"]["path"])
 use_cache=True, retry_failed=None)` runs a recipe file (or a `Recipe`) and
 returns the run report as a `dict`, the same object `run --json` prints. It
 raises `scrapekit.ScrapekitError` where the command would end with exit
-code 2. `demo_site(port=0)` is a context manager that serves the demo site
+code 2. With `retry_failed` and no `output` it picks the file name the way
+the command does. `demo_site(port=0)` is a context manager that serves the demo site
 in a background thread and gives its URL. `load_recipe`, `run_recipe`,
 `load_retry_plan` and `build_report` are the steps `scrape` is made of; the
 [reference](reference.md#library) describes them.

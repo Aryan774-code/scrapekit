@@ -72,4 +72,6 @@ The version is written once, in `src/scrapekit/_version.py`. Pushing a tag
 `vX.Y.Z` that matches it makes `.github/workflows/release.yml` build the
 distributions and publish a GitHub Release with the matching section of
 `CHANGELOG.md` as its notes. The whole test workflow runs on the tag first; if
-anything fails, nothing is published. Releases are not uploaded to PyPI.
+anything fails, nothing is published. If that release was already published
+by hand, the workflow leaves it as it is and only adds the files it lacks.
+Releases are not uploaded to PyPI.

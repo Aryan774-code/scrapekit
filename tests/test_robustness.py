@@ -16,6 +16,7 @@ import pytest
 
 from conftest import Site, book
 from scrapekit.cache import DiskCache
+from scrapekit.charset import decode_body
 from scrapekit.cli import main
 from scrapekit.engine import CrawlResult, crawl
 from scrapekit.errors import RecipeError
@@ -163,6 +164,34 @@ def test_page_encoding(site: Site, make_recipe: MakeRecipe, content_type: str, h
     encoding = "utf-8" if "utf-8" in head else "cp1252"
     page = site.page("/enc", (head + book("Caf\u00e9 \u201cNoir\u201d")).encode(encoding), content_type)
     assert run(make_recipe([page])).items[0]["title"] == "Caf\u00e9 \u201cNoir\u201d"
+
+
+@pytest.mark.parametrize("declared_in", ["header", "meta"])
+@pytest.mark.parametrize(
+    ("label", "encoding", "title"),
+    [("gb2312", "gb18030", "\u6731\u9555\u57fa"), ("GBK", "gb18030", "\u3400 \u20ac"),
+     ("x-gbk", "gb18030", "\u9555"), ("Shift_JIS", "cp932", "\u2460 \u9ad9\u6a4b"), ("x-sjis", "cp932", "\u6771\u4eac"),
+     ("euc-kr", "cp949", "\ub620\ubc29\uac01\ud558"), ("ks_c_5601-1987", "cp949", "\ubdc1"),
+     ("x-euc-jp", "euc_jp", "\u6771\u4eac"), ("iso-8859-9", "cp1254", "\u015eehir \u201c5 \u20ac\u201d"),
+     ("tis-620", "cp874", "\u0e44\u0e17\u0e22 \u201c5 \u20ac\u201d")])
+def test_an_encoding_label_means_what_it_means_in_a_browser(site: Site, make_recipe: MakeRecipe, label: str,
+                                                            encoding: str, title: str, declared_in: str) -> None:
+    head, content_type = f'<meta charset="{label}">', "text/html"
+    if declared_in == "header":
+        head, content_type = "", f"text/html; charset={label}"
+    page = site.page("/enc", (head + book(title)).encode(encoding), content_type)
+    assert run(make_recipe([page])).items[0]["title"] == title
+
+
+@pytest.mark.parametrize("encoding", ["gb2312", "gbk", "shift_jis", "euc_kr", "iso8859-9", "iso8859-11", "tis-620"])
+def test_a_page_that_is_correct_as_declared_reads_as_declared(encoding: str) -> None:
+    # Everything the encoding has, without the control characters 0x80 to 0x9f, which browsers read as punctuation,
+    # and without the Korean syllables that Python spells out in eight bytes beginning with the filler U+3164, which
+    # browsers do not put together.
+    characters = (chr(code).encode(encoding, "ignore") for code in range(0x10000)
+                  if not 0x80 <= code < 0xa0 and code != 0x3164)
+    body = b"".join(character for character in characters if len(character) <= 2)
+    assert decode_body(body, encoding) == body.decode(encoding)
 
 
 def test_base_href_is_used_for_relative_links(site: Site, make_recipe: MakeRecipe) -> None:

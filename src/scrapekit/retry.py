@@ -61,11 +61,26 @@ class RetryPlan:
     detail_pages: int = 0  # failed detail pages that will be fetched again
     sitemaps_not_retried: int = 0  # failed sitemap files; a retry cannot make up for them
     unusable: int = 0  # failed entries without a usable address (for example an invalid link found on a page)
+    unplaced: int = 0  # failed listing pages that pagination.template does not give: nothing behind them is fetched
 
     def summary(self) -> dict[str, Any]:
         """The ``retry`` object of the report of the retry run."""
         return {"report": self.source, "pages": self.pages, "detail_pages": self.detail_pages,
                 "sitemaps_not_retried": self.sitemaps_not_retried, "unusable": self.unusable}
+
+
+def retry_output_path(path: str | Path) -> str:
+    """Where a retry run writes when no output is named: the first of ``out/books.retry.csv``,
+    ``out/books.retry2.csv``, ``out/books.retry3.csv`` ... that does not exist, for ``out/books.csv``."""
+    original = Path(path)
+    if not original.name:  # not a file name at all; writing to it fails with a clear message
+        return str(path)
+    candidate = original.with_name(f"{original.stem}.retry{original.suffix}")
+    number = 2
+    while candidate.exists():
+        candidate = original.with_name(f"{original.stem}.retry{number}{original.suffix}")
+        number += 1
+    return str(candidate)
 
 
 def _checked(url: object, recipe: Recipe, outside: list[str]) -> str | None:
@@ -156,8 +171,9 @@ def plan_retry(report: Any, recipe: Recipe, source: str = "report") -> RetryPlan
     for url in pages:
         if recipe.pagination.template:
             position = _template_position(recipe, url)
-            if position is None:  # a start URL that came from a sitemap: its place in the template is unknown
+            if position is None:  # a start URL that came from a sitemap, or a page beyond pagination.max_pages
                 plan.chains.append(RetryChain(url, url, follow=False))
+                plan.unplaced += 1
             else:
                 plan.chains.append(RetryChain(url, position[0], index=position[1]))
         else:

@@ -323,7 +323,11 @@ the output in one step when the crawl ends; the journal is then removed.
 After an interruption both files stay, unless not a single page was finished.
 
 `--resume` continues from them: pages already written are not requested
-again. The part file is found through the output path, so **the output path
+again. Pages that failed before the interruption are not requested again
+either: they are in the report of the resumed run and count for its exit
+code, so `--retry-failed` with that report fetches them. (A part file left by
+scrapekit 0.4.1 or older can be resumed, but does not say what had failed.)
+The part file is found through the output path, so **the output path
 must be the same** in both runs (the same `-o`, or none). The selectors,
 start URLs, pagination and output format must be unchanged as well;
 otherwise `--resume` is an error, and running without it starts over.
@@ -341,7 +345,10 @@ or the journal (`<output>.part`, `<output>.resume.jsonl`).
 - A listing page whose request failed is fetched again, and pagination goes
   on from it: a failure ends a chain, so the pages behind it were never
   reached. With a URL template the count carries on at the page's number;
-  with a next link, up to `max_pages` pages are followed from it.
+  with a next link, up to `max_pages` pages are followed from it. If the
+  first run used `--max-pages`, use it for the retry too: a page the template
+  does not give within `max_pages` is fetched without the pages behind it,
+  and a note says so.
 - A detail page whose request failed is fetched again. Its listing page is
   read once more for the listing fields (from the cache if the cache is on
   and the entry is fresh, otherwise with one more request), and only the
@@ -350,8 +357,10 @@ or the journal (`<output>.part`, `<output>.resume.jsonl`).
   limit are not retried, and neither are failed sitemap files.
 
 The items go to `<output>.retry.<ext>` (`out/books.retry.csv`) unless `-o`
-is given, so the output of the first run stays as it is. Merging the two
-files is left to you; a detail retry writes complete items that replace the
+is given, so the output of the first run stays as it is. An earlier retry
+file is not replaced either: the next ones are `out/books.retry2.csv`,
+`out/books.retry3.csv` and so on. A file named with `-o` is written as
+given. Merging the files is left to you; a detail retry writes complete items that replace the
 rows the first run wrote without detail fields.
 
 robots.txt is fetched and obeyed again, and `Crawl-delay`, the rate limit,
@@ -392,8 +401,8 @@ were finished, with redirects listed hop by hop:
 - `kind` is `page`, `detail`, `sitemap` or `robots`. The outcome counts in
   `totals` leave the `robots` entries out.
 - `totals.items` is the number of items in the output; after `--resume`,
-  `totals.items_resumed` of them come from the interrupted run, whose URLs
-  are not listed again.
+  `totals.items_resumed` of them come from the interrupted run. Of the URLs
+  of that run only the failed ones are listed again.
 - `totals.max_total_pages` is the run-wide page limit and
   `totals.urls_not_fetched` the number of URLs left out because of it. Those
   URLs have no entry in `urls`.
@@ -470,7 +479,10 @@ short. If the crawl is interrupted, the exception (`KeyboardInterrupt`, for
 example) is passed on after the part file is closed and the report written.
 
 `run_recipe(recipe, retry=load_retry_plan("run.json", recipe))` is
-`--retry-failed`; `run_recipe(recipe, items_out=sys.stdout.buffer)` is
+`--retry-failed`. It writes to the recipe's `output.path` when there is no
+such file yet and to the next free `.retry` name otherwise;
+`output="items.csv"` names the file to write, and `result.output_path` is the
+one that was written. `run_recipe(recipe, items_out=sys.stdout.buffer)` is
 `-o -`. `build_report(recipe, result)` gives the report of a result, and
 `REPORT_SCHEMA_VERSION` is its `schema_version`. `demo_site(port=0)` is a
 context manager that serves the bundled demo site on 127.0.0.1 and yields

@@ -90,7 +90,11 @@ was reached. Raise `request.max_total_pages` (up to 1000000) or pass
 **Strange characters in the text.** The page declares one encoding and uses
 another, or declares none. scrapekit follows the byte order mark, then the
 `Content-Type` header, then `<meta charset>`, then assumes UTF-8, as
-browsers do; bytes that do not fit become `�`.
+browsers do; bytes that do not fit become `�`. Encoding names are read as
+browsers read them: `gb2312` is GB 18030, `shift_jis` is windows-31j,
+`euc-kr` is windows-949 and `iso-8859-9` is windows-1254. Pages cached by
+scrapekit 0.4.1 or older keep the text they were stored with; use `--refresh`
+once.
 
 **An unknown entity such as `&foo;` loses its semicolon** (`&foo`). That is
 how the HTML parser scrapekit uses reads it; see the measurements page.
@@ -116,7 +120,17 @@ file.
 
 **Some pages failed and I want only those again.** Run with `--report
 run.json`, then `scrapekit run RECIPE --retry-failed run.json`. The retried
-items go to `<output>.retry.<ext>`; the first output is not changed.
+items go to `<output>.retry.<ext>`; the first output is not changed, and a
+second retry writes `<output>.retry2.<ext>`.
+
+**`note     2 page(s) that failed before the interruption are not fetched
+again now`.** `--resume` only goes on with what was not done yet. Use
+`--retry-failed` with the report of the resumed run to fetch them.
+
+**`note     1 failed listing page(s) are not among the pages that
+pagination.template gives up to max_pages`.** The page is fetched, but not
+the ones behind it, because its place in the list is not known. If the first
+run had `--max-pages`, use the same value for the retry.
 
 **`error: cannot retry from run.json: its schema_version is null, not 1`.**
 The report was written by scrapekit 0.3 or older. Run the recipe again with

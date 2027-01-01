@@ -275,8 +275,11 @@ class Fetcher:
             requested = normalize_url(url)
         except ValueError as exc:  # the message and the logged URL never contain credentials
             safe = redact_url(url)
-            self.log.append(UrlRecord(safe, kind, "error", detail=f"invalid URL: {exc}"))
-            raise FetchError(safe, f"invalid URL: {exc}") from exc
+            record = UrlRecord(safe, kind, "error", detail=f"invalid URL: {exc}")
+            self.log.append(record)
+            failure = FetchError(safe, record.detail)
+            failure.record = record
+            raise failure from exc
         if self.max_pages is not None and self.pages >= self.max_pages:
             self.left_out += 1
             raise PageLimitReached(requested, self.max_pages)
@@ -289,6 +292,8 @@ class Fetcher:
             except (RobotsDisallowed, FetchError) as exc:
                 record.outcome = "blocked" if isinstance(exc, RobotsDisallowed) else "error"
                 record.detail = exc.reason
+                if isinstance(exc, FetchError):
+                    exc.record = record
                 raise
             finally:
                 self.log.append(record)
@@ -296,7 +301,9 @@ class Fetcher:
                 return page
             current = page
         record.outcome, record.detail = "error", f"more than {MAX_REDIRECTS} redirects"
-        raise FetchError(requested, record.detail)
+        failure = FetchError(requested, record.detail)
+        failure.record = record
+        raise failure
 
     def note(self, url: str, kind: str, outcome: str, detail: str) -> None:
         """Log a URL that is not requested, or correct the entry of one that was."""
