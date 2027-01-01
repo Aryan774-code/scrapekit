@@ -34,7 +34,7 @@ URLs before the chains begin, through the same `fetcher.py`.
 | `sitemap.py` | start URLs from the sitemaps named in robots.txt |
 | `ratelimit.py` | per-host queue and request spacing; a slow host does not hold up the others |
 | `cache.py` | one JSON file per URL (SHA-256 name), TTL, validators for revalidation, atomic writes |
-| `charset.py` | page encoding: BOM, `Content-Type`, `<meta>`, then UTF-8 |
+| `charset.py` | page encoding: BOM, `Content-Type`, `<meta>`, then UTF-8; labels are read as browsers read them |
 | `extract.py` | item and field extraction, type conversion, next-link discovery |
 | `detail.py` | follows item links, merges detail fields, fetches shared links once |
 | `engine.py` | crawl loop, visited-URL de-duplication, stable result ordering, resuming |
