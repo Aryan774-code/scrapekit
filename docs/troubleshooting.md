@@ -89,12 +89,14 @@ was reached. Raise `request.max_total_pages` (up to 1000000) or pass
 
 **Strange characters in the text.** The page declares one encoding and uses
 another, or declares none. scrapekit follows the byte order mark, then the
-`Content-Type` header, then `<meta charset>`, then assumes UTF-8, as
-browsers do; bytes that do not fit become `�`. Encoding names are read as
+`Content-Type` header, then `<meta charset>` anywhere in the head of the page,
+then an XML declaration, then assumes UTF-8; a name that is no encoding
+(`charset=none`) is passed over, as browsers do. A page served as XML goes by its
+XML declaration before `<meta>`. Bytes that do not fit become `�`. Encoding names are read as
 browsers read them: `gb2312` is GB 18030, `shift_jis` is windows-31j,
 `euc-kr` is windows-949, `iso-8859-9` is windows-1254, `big5` includes the
 Hong Kong characters and `euc-jp` the ones Windows added, such as `①`. Pages
-cached by scrapekit 0.4.2 or older keep the text they were stored with; use
+cached by scrapekit 0.4.3 or older keep the text they were stored with; use
 `--refresh` once.
 
 **An unknown entity such as `&foo;` loses its semicolon** (`&foo`). That is
@@ -123,6 +125,15 @@ file.
 run.json`, then `scrapekit run RECIPE --retry-failed run.json`. The retried
 items go to `<output>.retry.<ext>`; the first output is not changed, and a
 second retry writes `<output>.retry2.<ext>`.
+
+**`note     2 listing page(s) could not be fetched again, nor the pages behind
+them`**, exit code 1. The retry reached `request.max_total_pages`. Retry once more
+with the report of this retry (`--report`); it goes on where this one stopped.
+
+**`note     that run was interrupted`.** The report comes from a run that was
+stopped. The retry fetches what that run had not finished; its part file has the
+rest. If that run was not a retry itself, run the recipe with `--resume` instead,
+which gives one complete file.
 
 **`note     1 failed detail page(s) could not be fetched again`**, exit code 1. The
 retry reads the listing page again to find the item. The lines below the note say

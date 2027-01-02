@@ -83,8 +83,8 @@ to end. `scrapekit run "$(scrapekit demo-recipe --path)"` scrapes it.
 
 | Code | `check` | `run` | `serve` | `demo-site` |
 | --- | --- | --- | --- | --- |
-| 0 | the recipe is valid (and the probe matched an item) | at least one page was fetched and none failed; or a `--retry-failed` report named no failed page. After `--resume` the pages of the interrupted run count as fetched | - | it was stopped |
-| 1 | the probe could not fetch the page or matched nothing | a page failed, no page was fetched at all, or `--retry-failed` did not get to a failed detail page again | - | - |
+| 0 | the recipe is valid (and the probe matched an item) | at least one page was fetched and none failed; or a `--retry-failed` run left nothing for another one (its report may name no failed page). After `--resume` the pages of the interrupted run count as fetched | - | it was stopped |
+| 1 | the probe could not fetch the page or matched nothing | a page failed, no page was fetched at all, or `--retry-failed` did not get to a page again | - | - |
 | 2 | the recipe is invalid, or the arguments are | invalid recipe or arguments, unwritable output or report, a `--resume` that does not fit, a report `--retry-failed` cannot use | the directory, port or routes file cannot be used | the port cannot be used |
 | 130 | interrupted with Ctrl+C | interrupted with Ctrl+C; the part file is kept | stopped with Ctrl+C, which is how it is meant to end | - |
 
@@ -150,7 +150,8 @@ items:
       selector: .stock
       regex: '\((\d+)\)'
       type: int
-      default: 0                  # used when nothing matches or conversion fails
+      default: 0                  # used when nothing matches or conversion fails (text, finite numbers,
+                                  # true, false, null, lists and mappings; put a date in quotes)
     tags:
       selector: .tag
       many: true                  # all matches, as a list
@@ -255,7 +256,9 @@ detail page failed. This limit is what bounds the memory of a run; see
 - Only URLs on the site's own host or in `allowed_hosts` are kept, and
   sitemap files on other hosts are not fetched. `match` is a shell-style
   pattern (`*`, `?`) for the path and query; `limit` caps the number of URLs.
-- Sitemap index files are followed, up to 20 sitemap files per entry.
+- Sitemap index files are followed, up to 20 sitemap files per entry. When
+  there are more, the report has one `skipped` entry for the first file that was
+  not read, with the number of them; this is not a failure.
   Compressed sitemaps (`.xml.gz`) are not read.
 - A sitemap that cannot be fetched counts as a failed page (exit code 1). A
   site whose robots.txt names no sitemap gives no start URLs.
@@ -311,6 +314,8 @@ There is no setting for it and no way to switch it off.
 A `User-agent` group applies when its name equals the product token of your
 `user_agent` (the leading run of letters, `-` and `_`; `my-bot` for
 `my-bot/1.0`), compared without case; otherwise the `*` group applies.
+Several `User-agent` lines share the rules below them, also when other lines,
+such as `Crawl-delay`, stand between them (RFC 9309, section 2.2.4).
 `Crawl-delay` widens the gap between requests to that host when it is longer
 than `1 / rate_limit`, starting with the request after robots.txt itself; a
 delay above `request.max_crawl_delay` makes scrapekit skip the host.
@@ -344,7 +349,9 @@ or the journal (`<output>.part`, `<output>.resume.jsonl`).
 
 - A listing page whose request failed is fetched again, and pagination goes
   on from it: a failure ends a chain, so the pages behind it were never
-  reached. With a URL template the count carries on at the page's number;
+  reached. It ends at a page that the report lists as fetched, so that no item
+  is written twice. With a URL template the count carries on at the page's
+  number, also when the page failed after a redirect;
   with a next link, up to `max_pages` pages are followed from it. If the
   first run used `--max-pages`, use it for the retry too: a page the template
   does not give within `max_pages` is fetched without the pages behind it,
@@ -353,13 +360,15 @@ or the journal (`<output>.part`, `<output>.resume.jsonl`).
   read once more for the listing fields (from the cache if the cache is on
   and the entry is fresh, otherwise with one more request), and only the
   items that link to a failed detail page are written.
-- Pages that were blocked by robots.txt, skipped, or left out by the page
-  limit are not retried, and neither are failed sitemap files.
+- A listing page that an interrupted run was waiting for, or had read but not
+  written yet, is treated like a failed one.
+- Pages that were blocked by robots.txt, not followed, or left out by the page
+  limit of the first run are not retried, and neither are failed sitemap files.
 
 The items go to `<output>.retry.<ext>` (`out/books.retry.csv`) unless `-o`
 is given, so the output of the first run stays as it is. An earlier retry
-file is not replaced either: the next ones are `out/books.retry2.csv`,
-`out/books.retry3.csv` and so on. A file named with `-o` is written as
+file is not replaced either, nor the part file of an interrupted retry: the next
+ones are `out/books.retry2.csv`, `out/books.retry3.csv` and so on. A file named with `-o` is written as
 given. Merging the files is left to you; a detail retry writes complete items that replace the
 rows the first run wrote without detail fields.
 
@@ -370,7 +379,9 @@ address in it must be on the recipe's `allowed_hosts`; otherwise the command
 ends with exit code 2 before any request. `--retry-failed` cannot be
 combined with `--resume`.
 
-The report of a retry run can be used for another retry. A failed detail page
+The report of a retry run can be used for another retry. A failed listing page
+that the page limit left out stays in it, under `retry.unfinished_pages`, also
+when it only got as far as a page behind the failed one. A failed detail page
 that the retry did not get to stays in it, under `retry.unfinished`: when its
 listing page failed, when no item there links to it any more, or when the page
 limit was reached. A note says how many there are and why, and the exit code is
@@ -400,7 +411,9 @@ were finished, with redirects listed hop by hop:
   "attempts": 1,
   "seconds": 0.004,
   "items": 4,
-  "detail": ""
+  "detail": "",
+  "requested": null,
+  "start_url": null
 }
 ```
 
@@ -413,9 +426,14 @@ were finished, with redirects listed hop by hop:
   `totals.urls_not_fetched` the number of URLs left out because of it. Those
   URLs have no entry in `urls`.
 - `outcome` is `ok`, `redirect`, `blocked` (robots.txt, including a host
-  skipped for its `Crawl-delay`), `error`, `skipped` (host not allowed, or
-  redirected to a page already visited) or `end` (pagination ran past the
-  last page). `detail` says why.
+  skipped for its `Crawl-delay`), `error`, `skipped` or `end` (pagination ran
+  past the last page). `detail` says why. `skipped` is a URL that was not
+  followed (host not allowed, or redirected to a page already visited), a
+  sitemap file beyond the limit, and in the report of an interrupted run a page
+  it was still waiting for, or had read without writing its items.
+- `requested` is the address first asked for when a redirect led to this one,
+  and `start_url` the start URL that a page of a URL template is counted from;
+  both are `null` otherwise.
 - `source` is `network`, `cache`, or `null` if nothing was requested. A
   stale cache entry that the server confirmed has `source: "cache"`,
   `status: 304` and one attempt; `totals.revalidated` counts them, and they
@@ -486,7 +504,7 @@ example) is passed on after the part file is closed and the report written.
 
 `run_recipe(recipe, retry=load_retry_plan("run.json", recipe))` is
 `--retry-failed`. It writes to the recipe's `output.path` when there is no
-such file yet and to the next free `.retry` name otherwise;
+such file (and no part file) yet and to the next free `.retry` name otherwise;
 `output="items.csv"` names the file to write, and `result.output_path` is the
 one that was written. `run_recipe(recipe, items_out=sys.stdout.buffer)` is
 `-o -`. `build_report(recipe, result)` gives the report of a result, and
