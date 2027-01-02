@@ -313,6 +313,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     if retry is not None:
         say(f"Retrying from {args.retry_failed}: {retry.pages} failed listing page(s) and {retry.detail_pages} "
             "failed detail page(s); the start URLs of the recipe are not fetched")
+        if retry.interrupted:
+            say("  note     that run was interrupted: this fetches the pages it had not finished and those behind them. "
+                "If it was not a retry itself, --resume is the better way to complete it")
         if retry.sitemaps_not_retried:
             say(f"  note     {retry.sitemaps_not_retried} sitemap file(s) failed in that run; a retry cannot read "
                 "them again, run the recipe itself for those")
@@ -333,7 +336,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         partial = part_path_for(Path(recipe.output.path))
         if not to_stdout and partial.is_file() and retry is not None:
             print(f"The items of the pages completed so far are in {partial}; a retry run cannot be resumed, "
-                  "run the same command again.", file=sys.stderr)
+                  "run the same command again. It starts from the beginning"
+                  + (f"; --retry-failed {args.report} only fetches the rest." if args.report else "."), file=sys.stderr)
         elif not to_stdout and partial.is_file():
             print(f"The items of the pages completed so far are in {partial}; "
                   "run the same command with --resume to continue.", file=sys.stderr)
@@ -356,6 +360,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     if result.pages_left_out:
         say(f"  stopped at request.max_total_pages ({result.page_limit}): {result.pages_left_out} URL(s) were not "
             "fetched; raise the limit or use --max-total-pages to get them")
+    if result.retry is not None and result.retry["unfinished_pages"]:
+        left = result.retry["unfinished_pages"]
+        say(f"  note     {len(left)} listing page(s) could not be fetched again, nor the pages behind them:")
+        for reason, number in Counter(entry["reason"] for entry in left).items():
+            say(f"             {number}: {reason}")
+        say("           The report (--report) still names them, for another --retry-failed")
     if result.retry is not None and result.retry["unfinished"]:
         left = result.retry["unfinished"]
         say(f"  note     {len(left)} failed detail page(s) could not be fetched again:")

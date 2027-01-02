@@ -53,6 +53,16 @@ class Reply:
     delay: float = 0.0  # seconds to wait before answering
 
 
+def _is_inside(root: Path, target: Path) -> bool:
+    """True when ``target`` is in ``root`` once every link on the way (symbolic links, junctions) is followed."""
+    if "\0" in str(target):  # no file has one in its name, and the functions below disagree about what to do then
+        return False
+    try:
+        return target.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):  # no access, or a link that leads to itself
+        return False
+
+
 def static_reply(root: Path, path: str) -> Reply:
     """Answer ``path`` (the path part of a URL) with the file it names under ``root``.
 
@@ -66,7 +76,7 @@ def static_reply(root: Path, path: str) -> Reply:
     if target.is_dir():
         target = target / "index.html"
     try:
-        if not target.resolve().is_relative_to(root.resolve()):  # a link that points out of the directory
+        if not _is_inside(root, target):  # a link that points out of the directory
             raise FileNotFoundError(path)
         body = target.read_bytes()
     except OSError:
@@ -176,6 +186,17 @@ class QuietHandler(SimpleHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(reply.body)
+
+    def send_head(self) -> Any:
+        """Answer GET and HEAD for a plain file, unless a link leads out of the directory: then there is no such file."""
+        root, target = Path(self.directory), Path(self.translate_path(self.path))
+        candidates = [target]
+        if _is_inside(root, target) and target.is_dir():  # answered with its index page, which can be a link as well
+            candidates += [target / name for name in getattr(self, "index_pages", ("index.html", "index.htm"))]
+        if not all(_is_inside(root, path) for path in candidates):
+            self.send_error(404, "File not found")
+            return None
+        return super().send_head()
 
 
 def make_server(

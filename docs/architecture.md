@@ -34,7 +34,7 @@ URLs before the chains begin, through the same `fetcher.py`.
 | `sitemap.py` | start URLs from the sitemaps named in robots.txt |
 | `ratelimit.py` | per-host queue and request spacing; a slow host does not hold up the others |
 | `cache.py` | one JSON file per URL (SHA-256 name), TTL, validators for revalidation, atomic writes |
-| `charset.py` | page encoding: BOM, `Content-Type`, `<meta>`, then UTF-8; labels are read as browsers read them |
+| `charset.py` | page encoding: BOM, `Content-Type`, `<meta>` in the head, XML declaration, then UTF-8; labels are read as browsers read them |
 | `extract.py` | item and field extraction, type conversion, next-link discovery |
 | `detail.py` | follows item links, merges detail fields, fetches shared links once |
 | `engine.py` | crawl loop, visited-URL de-duplication, stable result ordering, resuming |
@@ -76,6 +76,11 @@ Design decisions worth knowing:
   makes resuming a matter of "continue after the last row". The price: with
   several start URLs, the pages of later chains wait in memory until it is
   their turn.
+- **A report says what the output lacks.** A failed page is an `error`; a page
+  that an interrupted run was waiting for, or held in memory, is `skipped` with the
+  reason; what a retry did not reach is under `retry`. `retry.py` builds its plan
+  from these alone. It reads a page's number out of the address first asked for
+  and ends a chain at a page the report lists as fetched.
 - **Results are ordered by start URL**, then by page, regardless of which
   request finished first. The exception: if the chains of two start URLs run
   into the same page, the one that gets there first keeps it.

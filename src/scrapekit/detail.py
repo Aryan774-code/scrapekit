@@ -20,7 +20,7 @@ from scrapekit.errors import FetchError, PageLimitReached, RobotsDisallowed
 from scrapekit.extract import Row, base_url_of, extract_fields, parse_html
 from scrapekit.fetcher import Fetcher, UrlRecord
 from scrapekit.recipe import DetailSpec, Recipe
-from scrapekit.results import DetailProblem, PageResult
+from scrapekit.results import HOST_NOT_ALLOWED, DetailProblem, PageResult
 from scrapekit.urls import host_of, normalize_url, redact_url
 
 
@@ -118,7 +118,7 @@ class DetailFollower:
 
     async def _look_up(self, url: str) -> _Lookup:
         if host_of(url) not in self._recipe.allowed_hosts:
-            reason = "host not in allowed_hosts"
+            reason = HOST_NOT_ALLOWED
             self._fetcher.note(url, "detail", "skipped", reason)
             self._say(f"  skipped  {url}  [{reason}]")
             return _Lookup(PageResult(url, "skipped", detail=reason, kind="detail"), problem=reason)

@@ -252,6 +252,18 @@ def test_robots_groups() -> None:
     assert rules.crawl_delay("other/1.0") is None
 
 
+@pytest.mark.parametrize("between", ["", "Crawl-delay: 5\n", "crawl-delay: soon\n", "Sitemap: http://a.test/s.xml\n",
+                                     "Host: a.test\n", "\n# comment\n"])
+def test_only_a_rule_ends_a_list_of_user_agents(between: str) -> None:
+    """RFC 9309, section 2.2.4: other records do not interfere with the ones it defines."""
+    rules = parse_rules(f"User-agent: first\n{between}User-agent: second\nDisallow: /private/\n"
+                        "User-agent: third\nDisallow: /else/\n")
+    url = "http://a.test/private/x"
+    assert [rules.can_fetch(name, url) for name in ("first", "second", "third")] == [False, False, True]
+    assert rules.crawl_delay("first") == (5 if "5" in between else None)
+    assert rules.crawl_delay("second") is None  # the delay stands above this name
+
+
 # -- backoff -----------------------------------------------------------------
 
 
@@ -269,3 +281,10 @@ def test_retry_after_as_an_http_date() -> None:
     assert 25 < retry_delay(0.5, 1, soon) <= 30
     assert retry_delay(0.5, 2, "Wed, 21 Oct 2015 07:28:00 GMT") == 1.0  # already over
     assert retry_delay(0.5, 1, "Fri, 31 Dec 9999 23:59:59 GMT") == MAX_RETRY_AFTER
+
+
+@pytest.mark.parametrize("value", ["Wed, 21 Oct 99999999999999999999 07:28:00 GMT",
+                                   "Wed, 21 Oct 2015 07:28:00 +99999999999999999999",
+                                   "Wed, 99999999999999999999 Oct 2015 07:28:00 GMT"])
+def test_an_impossible_date_in_retry_after_is_ignored(value: str) -> None:
+    assert retry_delay(0.5, 2, value) == 1.0

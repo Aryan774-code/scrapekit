@@ -31,8 +31,8 @@ against the demo site that ships inside scrapekit and is only ever served on
 
 | Code | Meaning | Standard output in a machine mode |
 | --- | --- | --- |
-| 0 | success. `run`: at least one page was fetched and none failed (a retry run whose report names no failed page also ends with 0; after `--resume`, the pages of the interrupted run count as fetched). `check`: the recipe is valid and, with `--probe`, an item matched. `demo-site`: it was stopped | the JSON |
-| 1 | partial or empty result. `run`: a page failed, no page was fetched at all, or a retry run did not get to a failed detail page again (`retry.unfinished`); what could be fetched was written. `check --probe`: the first page could not be fetched or no item matched | the JSON, complete |
+| 0 | success. `run`: at least one page was fetched and none failed (a retry run that leaves nothing for another retry also ends with 0, for example when its report names no failed page; after `--resume`, the pages of the interrupted run count as fetched). `check`: the recipe is valid and, with `--probe`, an item matched. `demo-site`: it was stopped | the JSON |
+| 1 | partial or empty result. `run`: a page failed, no page was fetched at all, or a retry run did not get to a page again (`retry.unfinished_pages`, `retry.unfinished`); what could be fetched was written. `check --probe`: the first page could not be fetched or no item matched | the JSON, complete |
 | 2 | bad usage or bad input: unknown option, invalid or unreadable recipe, unwritable output or report, a report that `--retry-failed` cannot use, a port that cannot be opened. The two cannot be told apart by the code; the message on standard error says which | empty, except `check --json`, which prints an object with `"valid": false` |
 | 130 | interrupted with Ctrl+C (`check`, `run`, `serve`) | empty; `run --report PATH` still writes the report, with `"status": "interrupted"` |
 
@@ -56,7 +56,7 @@ without `--json`. `-q` leaves out the line per page on standard error.
 ```json
 {
   "schema_version": 1,
-  "scrapekit_version": "0.4.3",
+  "scrapekit_version": "0.4.4",
   "recipe": "demo_books",
   "status": "complete",
   "exit_code": 0,
@@ -88,22 +88,22 @@ without `--json`. `-q` leaves out the line per page on standard error.
     "urls_not_fetched": 0
   },
   "urls": [
-    {"url": "http://127.0.0.1:8765/robots.txt", "kind": "robots", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0164, "items": null, "detail": ""},
-    {"url": "http://127.0.0.1:8765/private/staff-picks.html", "kind": "page", "outcome": "blocked", "status": null, "source": null, "attempts": 0, "seconds": 0.0, "items": null, "detail": "disallowed by robots.txt"},
-    {"url": "http://127.0.0.1:8765/index.html", "kind": "page", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.002, "items": 4, "detail": ""},
-    {"url": "http://127.0.0.1:8765/books/pl-001.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0027, "items": null, "detail": ""},
-    {"url": "http://127.0.0.1:8765/books/pl-002.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0024, "items": null, "detail": ""},
-    {"url": "http://127.0.0.1:8765/books/pl-003.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0033, "items": null, "detail": ""},
-    {"url": "http://127.0.0.1:8765/books/pl-004.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0032, "items": null, "detail": ""},
-    {"url": "http://127.0.0.1:8765/page-2.html", "kind": "page", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0027, "items": 4, "detail": ""},
-    {"url": "http://127.0.0.1:8765/books/pl-005.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0027, "items": null, "detail": ""},
-    {"url": "http://127.0.0.1:8765/books/pl-006.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0029, "items": null, "detail": ""},
-    {"url": "http://127.0.0.1:8765/books/pl-007.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.002, "items": null, "detail": ""},
-    {"url": "http://127.0.0.1:8765/books/pl-008.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0018, "items": null, "detail": ""},
-    {"url": "http://127.0.0.1:8765/page-3.html", "kind": "page", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0029, "items": 3, "detail": ""},
-    {"url": "http://127.0.0.1:8765/books/pl-009.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0023, "items": null, "detail": ""},
-    {"url": "http://127.0.0.1:8765/books/pl-011.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0031, "items": null, "detail": ""},
-    {"url": "http://127.0.0.1:8765/books/pl-012.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0029, "items": null, "detail": ""}
+    {"url": "http://127.0.0.1:8765/robots.txt", "kind": "robots", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0164, "items": null, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/private/staff-picks.html", "kind": "page", "outcome": "blocked", "status": null, "source": null, "attempts": 0, "seconds": 0.0, "items": null, "detail": "disallowed by robots.txt", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/index.html", "kind": "page", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.002, "items": 4, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/books/pl-001.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0027, "items": null, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/books/pl-002.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0024, "items": null, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/books/pl-003.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0033, "items": null, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/books/pl-004.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0032, "items": null, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/page-2.html", "kind": "page", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0027, "items": 4, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/books/pl-005.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0027, "items": null, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/books/pl-006.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0029, "items": null, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/books/pl-007.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.002, "items": null, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/books/pl-008.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0018, "items": null, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/page-3.html", "kind": "page", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0029, "items": 3, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/books/pl-009.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0023, "items": null, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/books/pl-011.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0031, "items": null, "detail": "", "requested": null, "start_url": null},
+    {"url": "http://127.0.0.1:8765/books/pl-012.html", "kind": "detail", "outcome": "ok", "status": 200, "source": "network", "attempts": 1, "seconds": 0.0029, "items": null, "detail": "", "requested": null, "start_url": null}
   ],
   "detail_problems": [],
   "retry": null
@@ -130,7 +130,7 @@ without `--json`. `-q` leaves out the line per page on standard error.
 | `totals.ok` | **pages fetched** (listing pages, detail pages and sitemap files; from the network or the cache) |
 | `totals.blocked` | **pages skipped because of robots.txt** (disallowed, robots.txt unreadable, or a `Crawl-delay` above `request.max_crawl_delay`) |
 | `totals.error` | **pages that failed** (after the retries the recipe allows); after `--resume`, those that failed before the interruption are included |
-| `totals.redirect`, `totals.skipped`, `totals.end` | redirect hops; URLs not followed (host not allowed, already visited); pagination that ran past the last page |
+| `totals.redirect`, `totals.skipped`, `totals.end` | redirect hops; URLs not followed or not fetched (host not allowed, already visited, sitemap files beyond the limit of 20, and the pages an interrupted run was waiting for); pagination that ran past the last page |
 | `totals.page_requests`, `totals.robots_requests`, `totals.retries` | HTTP requests sent for pages and for robots.txt, retries included; how many of them were retries |
 | `totals.cache_hits`, `totals.revalidated` | pages answered from the cache; how many of those the server confirmed with 304 |
 | `totals.max_total_pages`, `totals.urls_not_fetched` | the run-wide page limit, and the number of URLs left out because of it (those have no entry in `urls`) |
@@ -143,6 +143,8 @@ without `--json`. `-q` leaves out the line per page on standard error.
 | `urls[].seconds` | **time spent on those requests**, without rate-limit and backoff waits |
 | `urls[].items` | items matched on a listing page, otherwise `null` |
 | `urls[].detail` | the reason for an outcome other than `ok`, otherwise `""` |
+| `urls[].requested` | the address first asked for, when a redirect led from there to `url`, otherwise `null` |
+| `urls[].start_url` | for a listing page of a recipe with `pagination.template`, the start URL it is counted from, otherwise `null` |
 | `detail_problems[]` | `item_index` (0-based line of the output), `page_url`, `url`, `reason` and `outcome`: `error` (the request failed), `blocked`, `skipped`, `no_link` or `no_match` |
 | `retry` | `null`, or for a `--retry-failed` run the object shown [below](#scrapekit-run-recipe---retry-failed-report) |
 
@@ -180,7 +182,11 @@ or the saved output of `--json`):
 
 - every `urls` entry with `kind: page` and `outcome: error` is fetched
   again, and pagination goes on from it, because the pages behind a failed
-  page were never reached;
+  page were never reached. It ends at a page that the report lists as
+  fetched: what comes after that one was read by the earlier run;
+- every `urls` entry with `kind: page` that is `skipped` because the run was
+  stopped, and every `retry.unfinished_pages` entry of the report of a retry
+  run, is treated the same way;
 - every `detail_problems` entry with `outcome: error` has its detail page
   fetched again. Its listing page is read once more to get the listing
   fields (from the cache when the cache is on and the entry is fresh;
@@ -192,7 +198,8 @@ or the saved output of `--json`):
 
 The items go to a file of their own: `<output>.retry.<ext>` beside the
 recipe's output (`out/books.csv` gives `out/books.retry.csv`) unless `-o`
-is given. When that file exists, from an earlier retry, the next free name is
+is given. When that file exists, from an earlier retry, or its part file does,
+from an interrupted one, the next free name is
 used: `out/books.retry2.csv`, `out/books.retry3.csv` and so on. Read
 `output.path` from the report to know which one it was. A file named with
 `-o` is replaced. The output of the first run is not changed; merging is up
@@ -215,7 +222,7 @@ The report of a retry run has the same shape as any run report, with:
 
 <!-- example: retry -->
 ```json
-{"report": "first.json", "pages": 1, "detail_pages": 0, "sitemaps_not_retried": 0, "unusable": 0, "unfinished": [], "listing_errors": []}
+{"report": "first.json", "pages": 1, "detail_pages": 0, "sitemaps_not_retried": 0, "unusable": 0, "unplaced": 0, "unfinished": [], "unfinished_pages": [], "listing_errors": [], "already_fetched": []}
 ```
 
 `unfinished` lists the failed detail pages that this run did not get to, each
@@ -227,7 +234,26 @@ the exit code is 1, and another retry with this report tries them again. A detai
 page that was requested and failed again is in `detail_problems`, as in any run.
 `listing_errors` names the pages in `urls` that failed and were only read for
 their detail links, so that a further retry does not follow the pages behind
-them. Both lists are new in 0.4.3; reports without them can be used as before.
+them.
+
+`unfinished_pages` lists the failed listing pages that this run did not get to
+because the page limit was reached, each with `url`, `requested`, `start_url`
+(as in `urls[]`) and `reason`. The pages behind them were not reached either.
+When the list is not empty the exit code is 1, and another retry with this report
+goes on from them. `already_fetched` names the listing pages that earlier runs
+wrote, so that a further retry does not write them again; it is empty when
+nothing is left to retry. `unplaced` counts the failed listing pages that
+`pagination.template` does not give within `max_pages`: they are fetched, but not
+the pages behind them, and that alone does not make the exit code 1.
+
+These keys are new in 0.4.4 (`unfinished` and `listing_errors` in 0.4.3), and so
+are `urls[].requested` and `urls[].start_url`. Reports of 0.4.0 to 0.4.3 can still
+be retried from. Two things cannot be known from them: pages that an earlier
+retry left out without saying so, and which pages an interrupted run had written.
+
+The report of an interrupted run can be used as well. Together with the part file
+(`output.partial_path`) the retry then makes up the whole. For a run that was not a
+retry itself, `--resume` does the same and leaves one file.
 
 A report that names no failed page gives exit code 0, no request and no
 output file.

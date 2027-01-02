@@ -299,7 +299,7 @@ def test_a_journal_of_an_older_version_can_be_resumed(tmp_path: Path) -> None:
     stream = ItemStream(path, "jsonl", FIELDS)
     point = stream.resume("f")
     stream.close()
-    assert point is not None and (point.items, point.failed, point.problems) == (1, [], [])
+    assert point is not None and (point.items, point.dropped, point.failed, point.problems) == (1, 0, [], [])
     assert [(chain.done, chain.next_url) for chain in point.chains] == [(True, None), (False, "http://b.test/2")]
 
 
@@ -349,6 +349,39 @@ def test_an_interruption_before_the_first_page_leaves_nothing_behind(site: Site,
     assert leftovers(tmp_path) == []
     report = json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))
     assert (report["status"], report["output"]["partial_path"], report["totals"]["items"]) == ("interrupted", None, 0)
+
+
+def test_a_page_an_interrupted_run_was_waiting_for_is_not_called_fetched(site: Site, make_recipe: MakeRecipe,
+                                                                         tmp_path: Path) -> None:
+    urls = [site.page(f"/p{number}", book(str(number))) for number in range(1, 5)]
+    recipe = make_recipe(urls, pagination={"next": None}, cache={"enabled": False}, request={"concurrency": 1},
+                         output={"path": str(tmp_path / "items.jsonl")})
+    path = tmp_path / "run.json"
+    with pytest.raises(KeyboardInterrupt):
+        run_recipe(recipe, report=interrupt_at("/p2"), report_path=path)
+    report = json.loads(path.read_text(encoding="utf-8"))
+    pages = {entry["url"]: entry for entry in report["urls"] if entry["kind"] == "page"}
+    assert [pages[url]["outcome"] for url in urls] == ["ok", "skipped", "skipped", "skipped"]
+    assert [pages[url]["detail"] for url in urls] == [
+        "", "the run was stopped before its items were written", *["the run was stopped before it was fetched"] * 2]
+    totals = report["totals"]
+    assert (totals["ok"], totals["skipped"], totals["items"]) == (1, 3, 1)
+    assert totals["urls"] == sum(totals[name] for name in ("ok", "redirect", "blocked", "error", "skipped", "end"))
+
+    result = run_recipe(recipe, resume=True, report_path=path)  # the control: nothing of it is left after a resume
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert (result.item_count, report["totals"]["ok"], report["totals"]["skipped"]) == (4, 3, 0)
+
+
+def test_dropped_items_are_counted_across_an_interruption(site: Site, make_recipe: MakeRecipe, tmp_path: Path) -> None:
+    lacking = '<article class="book"><h2><a href="#">No price</a></h2></article>'
+    urls = [site.page("/p1", book("1") + lacking + '<a class="next" href="/p2">next</a>')]
+    site.page("/p2", book("2") + lacking + lacking)
+    settings: dict[str, Any] = {"cache": {"enabled": False}, "output": {"path": str(tmp_path / "items.jsonl")}}
+    _, second, _ = resumed_run(make_recipe(urls, **settings), tmp_path, "/p2")
+    whole = run_recipe(make_recipe(urls, **settings))
+    assert second["totals"]["items_dropped"] == whole.dropped == 3
+    assert second["totals"]["items"] == whole.item_count == 2
 
 
 def test_keep_items_false_does_not_collect_the_items(site: Site, make_recipe: MakeRecipe) -> None:

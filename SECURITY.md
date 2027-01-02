@@ -46,8 +46,10 @@ files you may have copied from somewhere. It treats both as untrusted.
   page limits.
 - **The bundled servers** (`scrapekit serve`, `scrapekit demo-site`) listen
   on 127.0.0.1 only; neither has an option for another address. `serve`
-  serves nothing outside the directory it was given, and `demo-site` only
-  the demo site inside the package.
+  serves nothing outside the directory it was given, also not through a
+  symbolic link or a junction in it, and `demo-site` only the demo site inside
+  the package. (A program that can change the directory while it is served can
+  get around the check.)
 
 ## What it does not protect against
 

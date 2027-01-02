@@ -12,6 +12,7 @@ import yaml
 from conftest import EXAMPLES
 from scrapekit.errors import RecipeError
 from scrapekit.recipe import load_recipe, parse_recipe
+from scrapekit.writers import row_bytes
 
 MINIMAL = """
 start_urls: [http://127.0.0.1:8000/]
@@ -148,6 +149,40 @@ def test_reports_every_problem_in_one_pass() -> None:
         "output.format must be one of csv, jsonl",
     ]:
         assert expected in text, f"missing: {expected}\n{text}"
+
+
+@pytest.mark.parametrize(("default", "what"), [
+    ("2024-01-01", "the date 2024-01-01"),
+    ("2024-01-01 10:00:00", "the date and time 2024-01-01 10:00:00"),
+    (".nan", "nan, which is not a finite number"),
+    ("-.inf", "-inf, which is not a finite number"),
+    ("[a, 2024-01-01]", "the date 2024-01-01"),
+    ("{a: [1, .nan]}", "nan, which is not a finite number"),
+    ("{2024-01-01: a}", "the date 2024-01-01"),
+    ("!!binary aGVsbG8=", "a value of the type bytes that cannot be written"),
+    ("!!set {a, b}", "a value of the type set that cannot be written"),
+    ('"\\ud800"', "text with half of a surrogate pair"),
+    ("0x" + "f" * 5000, "a value of the type int that cannot be written"),
+])
+@pytest.mark.parametrize("section", ["items", "detail"])
+def test_a_default_that_cannot_be_written_is_refused(section: str, default: str, what: str) -> None:
+    text = MINIMAL + "detail:\n  fields:\n    blurb: p\n"
+    name = "title" if section == "items" else "blurb"
+    text = text.replace(f"    {name}: ", f"    other: {{default: {default}}}\n    {name}: ")
+    found = problems(text)
+    assert len(found) == 1 and found[0].startswith(f"{section}.fields.other.default is {what}"), found
+    assert "put it in quotes" in found[0]
+
+
+@pytest.mark.parametrize(("default", "value"), [
+    ('"2024-01-01"', "2024-01-01"), ('".nan"', ".nan"), ("0", 0), ("-1.5", -1.5), ("1e300", "1e300"), ("yes", True),
+    ("null", None), ("''", ""), ("n/a", "n/a"), ("\u00e9 \U0001f4d6", "\u00e9 \U0001f4d6"), ("[a, 1, null]", ["a", 1, None]),
+    ("{a: [1]}", {"a": [1]}), ("[]", [])])
+def test_defaults_that_can_be_written_are_accepted(default: str, value: Any) -> None:
+    recipe = parse(MINIMAL.replace("title: h2", f"title: {{selector: h2, default: {default}}}"))
+    assert recipe.fields[0].default == value
+    for output_format in ("csv", "jsonl"):
+        assert row_bytes({"title": recipe.fields[0].default}, ["title"], output_format)
 
 
 @pytest.mark.parametrize(

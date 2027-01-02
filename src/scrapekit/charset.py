@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import codecs
+import re
 from collections.abc import Callable
-
-from bs4.dammit import EncodingDetector
 
 _BOMS = ((codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
 # Labels that browsers know and Python does not, by the Python codec they mean. The names for UTF-16 without "utf"
@@ -98,28 +97,151 @@ codecs.register_error("scrapekit.big5", _filling(_big5_gap))
 codecs.register_error("scrapekit.euc-jp", _filling(_euc_jp_gap))
 _ERRORS = {"big5hkscs": "scrapekit.big5", "euc-jp": "scrapekit.euc-jp"}
 
+# -- the encoding a page says it is in
 
-def decode_body(body: bytes, header_charset: str | None = None) -> str:
+_XML_DECLARATION = re.compile(rb"""\s*<\?[^>]*?encoding\s*=\s*["']([^"'>]*)["']""", re.IGNORECASE)
+# What can begin at a "<": a comment, a declaration, or the name of a tag.
+_MARKUP = re.compile(rb"<(?:(?P<comment>!--)|[!?]|(?P<end>/?)(?P<name>[a-z][^\s/>]*)|\s+(?P<spaced>meta)\b)",
+                     re.IGNORECASE)
+_COMMENT_END = re.compile(rb"--!?>")
+_TAG_STEP = re.compile(rb"""=\s*(["'])|>""")  # a quote only opens a value right after "="
+_ATTRIBUTE = re.compile(rb"""([^\s/>=][^\s/>=]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?""")
+_CONTENT_CHARSET = re.compile(rb"""charset\s*=\s*["']?([^\s;"']+)""", re.IGNORECASE)
+# A content type and nothing else, which is how a tag without http-equiv can still be told from a description.
+_ONLY_A_CHARSET = re.compile(rb"""\s*(?:[\w.+-]+/[\w.+-]+\s*[;,]?)?\s*charset\s*=\s*["']?([^\s;"']+)["']?\s*;?\s*""",
+                             re.IGNORECASE)
+_TEXT_ONLY = frozenset({b"script", b"style", b"title", b"textarea", b"xmp", b"iframe", b"noembed", b"noframes"})
+_IN_HEAD = _TEXT_ONLY - {b"textarea", b"xmp", b"iframe"} | {
+    b"html", b"head", b"base", b"basefont", b"bgsound", b"link", b"meta", b"noscript", b"template"}
+
+
+def _tag_end(body: bytes, position: int) -> int | None:
+    """Where the tag ends whose attributes begin at ``position``; ``None`` when one of its quotes is never closed.
+
+    A ``>`` inside a quoted value does not end the tag.
+    """
+    while (step := _TAG_STEP.search(body, position)) is not None:
+        if step.group(1) is None:
+            return step.start()
+        closing = body.find(step.group(1), step.end())
+        if closing < 0:
+            return None
+        position = closing + 1
+    return len(body)
+
+
+def _charset_of(attributes: bytes) -> tuple[str | None, bool]:
+    """The encoding that the attributes of a ``<meta>`` tag name, and whether a browser would go by it."""
+    values: dict[bytes, bytes] = {}
+    for name, *value in _ATTRIBUTE.findall(attributes):
+        values.setdefault(name.lower(), b"".join(value))
+    charset = values.get(b"charset")
+    if charset is not None:
+        # Cut at what no name contains: with a quote that is never closed, the value is the rest of the tag.
+        label = re.split(rb"""[ /;'">]""", charset.lstrip(b" \t\r\n\"'"), maxsplit=1)[0]
+        return label.decode("ascii", "replace"), True
+    content = values.get(b"content", b"")
+    pragma = values.get(b"http-equiv", b"").strip().lower() == b"content-type"
+    found = _CONTENT_CHARSET.search(content) if pragma else _ONLY_A_CHARSET.fullmatch(content.strip()[:200])
+    return (found.group(1).decode("ascii", "replace") if found else None), pragma
+
+
+def _codec_of(label: str) -> str | None:
+    """Python's name of the codec for an encoding label, or ``None`` for a label that means nothing here."""
+    label = label.strip().lower()
+    try:
+        name = codecs.lookup(_LABELS.get(label, label)).name.replace("_", "-")
+        if name in _NOT_FOR_PAGES:
+            return None
+        b"a".decode(name, "replace")  # fails for a codec that is not about text, such as "hex"
+    except (LookupError, ValueError):
+        return None
+    return name
+
+
+def _declared_in_meta(body: bytes) -> str | None:
+    """The codec that the ``<meta>`` tags of a page declare.
+
+    The HTML standard lets a browser look at the first 1024 bytes before it
+    parses a page, and change its mind when the parser meets a tag later on.
+    This is one pass that gives the same answer for a tag anywhere in the head:
+    it goes on until the head is over, and through the first 2048 bytes (or 5
+    percent) of the page in any case. Comments, scripts, styles and the title
+    only contain text, and a name that is no encoding is passed over. Every step
+    begins where the one before it ended, so the time grows with the size of the
+    head and not with its square.
+    """
+    at_least = max(2048, len(body) // 20)
+    position, in_head, quotes_close = 0, True, True
+    second_choice: str | None = None
+    unclosed: set[bytes] = set()
+    while (markup := _MARKUP.search(body, position)) is not None and (in_head or markup.start() < at_least):
+        if markup["comment"]:
+            if body.startswith((b">", b"->"), markup.end()):  # "<!-->" and "<!--->" are complete comments
+                position = markup.end()
+                continue
+            closing = _COMMENT_END.search(body, markup.end())
+            if closing is None:
+                break  # the rest of the page is a comment
+            position = closing.end()
+            continue
+        name = (markup["name"] or markup["spaced"] or b"").lower()
+        if not name:  # <!doctype ...>, <?xml ...?>
+            position = body.find(b">", markup.end())
+            if position < 0:
+                break
+            continue
+        tag_end = _tag_end(body, markup.end()) if quotes_close else None
+        if tag_end is None:  # to a browser the rest of the page is this tag; go on with the next ">" instead
+            quotes_close = False
+            tag_end = body.find(b">", markup.end())
+        position = end = tag_end if tag_end >= 0 else len(body)
+        if markup["end"]:
+            in_head = in_head and name != b"head"
+            continue
+        in_head = in_head and name in _IN_HEAD
+        if name == b"meta":
+            label, certain = _charset_of(body[markup.end():end])
+            codec = _codec_of(label) if label else None
+            if codec is not None and codec.startswith("utf-16"):
+                codec = "utf-8"  # the declaration was readable as ASCII, so it cannot be true
+            if codec is not None and certain:
+                return codec
+            second_choice = second_choice or codec
+        elif name in _TEXT_ONLY and name not in unclosed:
+            text_end = re.compile(rb"</" + name + rb"(?=[\s/>])", re.IGNORECASE).search(body, end)
+            if text_end is None:
+                unclosed.add(name)  # read what follows as markup; do not search the whole page for the next one
+            else:
+                position = text_end.start()
+    return second_choice
+
+
+def _declared_in_xml(body: bytes) -> str | None:
+    """The codec that the ``<?xml ... encoding="..."?>`` line of a document names."""
+    declaration = _XML_DECLARATION.match(body, 0, 1024)
+    codec = _codec_of(declaration.group(1).decode("ascii", "replace")) if declaration else None
+    return None if codec is None or codec.startswith("utf-16") else codec
+
+
+def decode_body(body: bytes, header_charset: str | None = None, *, is_xml: bool = False) -> str:
     """Decode a page: byte order mark, ``Content-Type`` charset, ``<meta>`` declaration, then UTF-8.
 
-    Labels mean what they mean to a browser: ``gb2312``, for example, is read as
-    the larger GB 18030. Bytes that do not fit the encoding are replaced, never
-    fatal.
+    An XML declaration is the last resort for HTML, as in a browser, and comes
+    before ``<meta>`` when the server says that the document is XML (``is_xml``).
+    A label that is no encoding counts as none. Labels mean what they mean to a
+    browser: ``gb2312``, for example, is read as the larger GB 18030. Bytes that
+    do not fit the encoding are replaced, never fatal.
     """
     for bom, encoding in _BOMS:
         if body.startswith(bom):
             return body.decode(encoding, errors="replace")
-    declared = header_charset
-    if not declared:
-        declared = EncodingDetector.find_declared_encoding(body, is_html=True)
-        if declared and declared.lower().startswith("utf-16"):
-            declared = None  # the declaration was readable as ASCII, so it cannot be true
-    encoding = (declared or "utf-8").strip().lower()
+    name = _codec_of(header_charset) if header_charset else None
+    for declared in (_declared_in_xml, _declared_in_meta) if is_xml else (_declared_in_meta, _declared_in_xml):
+        name = name or declared(body)
+    name = name or "utf-8"
+    read_as = _READ_AS.get(name, name)
     try:
-        name = codecs.lookup(_LABELS.get(encoding, encoding)).name.replace("_", "-")
-        if name not in _NOT_FOR_PAGES:
-            read_as = _READ_AS.get(name, name)
-            return body.decode(read_as, errors=_ERRORS.get(read_as, "replace")).translate(_KEPT.get(name, {}))
-    except (LookupError, ValueError):  # unknown or non-text codec name
-        pass
-    return body.decode("utf-8", errors="replace")
+        return body.decode(read_as, errors=_ERRORS.get(read_as, "replace")).translate(_KEPT.get(name, {}))
+    except (LookupError, ValueError):  # a codec that cannot cope with the error handler
+        return body.decode("utf-8", errors="replace")

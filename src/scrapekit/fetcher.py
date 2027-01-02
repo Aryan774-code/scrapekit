@@ -45,6 +45,10 @@ MAX_REDIRECTS = 5
 MAX_RETRY_AFTER = 60.0
 MAX_RETRY_DELAY = 300.0  # no single backoff pause is longer than this
 MAX_ROBOTS_BYTES = 512 * 1024  # RFC 9309 asks for at least 500 KiB; the rest is ignored
+#: Why a "skipped" URL was not fetched when the run was interrupted while it was waiting for it.
+NOT_REACHED = "the run was stopped before it was fetched"
+#: ... and when it had the page, but had not written its items yet.
+NOT_WRITTEN = "the run was stopped before its items were written"
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,8 @@ class UrlRecord:
     seconds: float = 0.0  # time spent on those requests, without rate-limit and backoff waits
     items: int | None = None  # items matched on a listing page
     detail: str = ""
+    requested: str | None = None  # the address first asked for, when a redirect led from there to ``url``
+    start_url: str | None = None  # listing pages of a URL template: the start URL they are counted from
 
 
 @dataclass(frozen=True)
@@ -104,11 +110,11 @@ def _retry_after_seconds(value: str) -> float:
         pass
     try:
         moment = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return (moment - datetime.now(UTC)).total_seconds()
+    except (TypeError, ValueError, OverflowError):  # OverflowError: a year or a time zone with a great many digits
         return 0.0
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
-    return (moment - datetime.now(UTC)).total_seconds()
 
 
 def retry_delay(backoff: float, attempt: int, retry_after: str | None = None) -> float:
@@ -207,6 +213,9 @@ class Fetcher:
                 record.outcome = "error"
                 record.detail = exc.reason if isinstance(exc, FetchError) else _describe(exc)
                 raise
+            except BaseException:  # cancelled
+                record.outcome, record.detail = "skipped", NOT_REACHED
+                raise
         raise FetchError(robots_url, f"more than {MAX_REDIRECTS} redirects")
 
     async def _get_robots(self, url: str, record: UrlRecord) -> _Reply:
@@ -260,8 +269,10 @@ class Fetcher:
 
     # -- pages -------------------------------------------------------------
 
-    async def fetch(self, url: str, *, kind: str = "page") -> Page:
-        """Return the page at ``url``. ``kind`` only labels the entry in :attr:`log`.
+    async def fetch(self, url: str, *, kind: str = "page", asked_as: str | None = None,
+                    start_url: str | None = None) -> Page:
+        """Return the page at ``url``. ``kind`` and ``start_url`` only label the entry in :attr:`log`, and so does
+        ``asked_as``: the address that led to ``url`` in an earlier run.
 
         Raises :class:`RobotsDisallowed` when robots.txt forbids the URL (or a
         redirect target), :class:`FetchError` when the request fails for good,
@@ -275,7 +286,7 @@ class Fetcher:
             requested = normalize_url(url)
         except ValueError as exc:  # the message and the logged URL never contain credentials
             safe = redact_url(url)
-            record = UrlRecord(safe, kind, "error", detail=f"invalid URL: {exc}")
+            record = UrlRecord(safe, kind, "error", detail=f"invalid URL: {exc}", start_url=start_url)
             self.log.append(record)
             failure = FetchError(safe, record.detail)
             failure.record = record
@@ -285,8 +296,9 @@ class Fetcher:
             raise PageLimitReached(requested, self.max_pages)
         self.pages += 1
         current = requested
+        first = asked_as or requested
         for _ in range(MAX_REDIRECTS + 1):
-            record = UrlRecord(current, kind)
+            record = UrlRecord(current, kind, requested=first if first != current else None, start_url=start_url)
             try:
                 page = await self._visit(current, requested, record)
             except (RobotsDisallowed, FetchError) as exc:
@@ -294,6 +306,9 @@ class Fetcher:
                 record.detail = exc.reason
                 if isinstance(exc, FetchError):
                     exc.record = record
+                raise
+            except BaseException:  # the run is being stopped: this page was waited for, and nothing came of it
+                record.outcome, record.detail = "skipped", NOT_REACHED
                 raise
             finally:
                 self.log.append(record)
@@ -352,7 +367,7 @@ class Fetcher:
         if reply.status != 200:
             raise FetchError(url, f"HTTP {reply.status}", status=reply.status)
 
-        text = decode_body(reply.body, reply.charset)
+        text = decode_body(reply.body, reply.charset, is_xml="xml" in reply.headers.get("content-type", "").lower())
         if self.cache is not None:
             try:
                 self.cache.put(url, reply.status, text, reply.headers.get("content-type", ""),

@@ -134,6 +134,7 @@ class ResumePoint:
     visited: set[str] = field(default_factory=set)
     items: int = 0
     pages: int = 0  # listing pages in the part file; they count towards request.max_total_pages
+    dropped: int = 0  # items of those pages that were left out because a required field had no value
     failed: list[UrlRecord] = field(default_factory=list)  # requests that failed, each once
     problems: list[DetailProblem] = field(default_factory=list)  # items in the part file without detail fields
 
@@ -253,6 +254,7 @@ class ItemStream:
                 chain.previous_hash = str(entry.get("hash") or "")
                 point.visited.update(entry["visited"])
                 point.items += int(entry["items"])
+                point.dropped += int(entry.get("dropped", 0))  # not in journals of scrapekit 0.4.3 and older
                 point.pages += 1
                 size = entry["size"]
             if not isinstance(size, int) or self.part_path.stat().st_size < size:
@@ -288,7 +290,7 @@ class ItemStream:
 
     def write_page(self, chain: int, items: Sequence[dict[str, Any]], *, visited: Sequence[str],
                    next_url: str | None, index: int, previous_hash: str = "", failed: Sequence[UrlRecord] = (),
-                   problems: Sequence[DetailProblem] = ()) -> None:
+                   problems: Sequence[DetailProblem] = (), dropped: int = 0) -> None:
         """Append the items of one finished page and note the progress of its chain and what failed on it."""
         if self._part is None:
             raise RuntimeError("ItemStream.start() or resume() must be called first")
@@ -299,7 +301,8 @@ class ItemStream:
         self._size += len(data)
         self.items += len(items)
         self._note({"chain": chain, "visited": list(visited), "next": next_url, "index": index,
-                    "hash": previous_hash, "items": len(items), "size": self._size, **_failures(failed, problems)})
+                    "hash": previous_hash, "items": len(items), "dropped": dropped, "size": self._size,
+                    **_failures(failed, problems)})
 
     def finish_chain(self, chain: int, *, failed: Sequence[UrlRecord] = (), visited: Sequence[str] = ()) -> None:
         """Note that the chain of one start URL will not produce anything more, and the failure that ended it."""
@@ -366,7 +369,7 @@ class HandleStream(ItemStream):
 
     def write_page(self, chain: int, items: Sequence[dict[str, Any]], *, visited: Sequence[str],
                    next_url: str | None, index: int, previous_hash: str = "", failed: Sequence[UrlRecord] = (),
-                   problems: Sequence[DetailProblem] = ()) -> None:
+                   problems: Sequence[DetailProblem] = (), dropped: int = 0) -> None:
         for item in items:
             self._handle.write(row_bytes(item, self.fieldnames, self.output_format,
                                          escape_formulas=self.escape_formulas))
