@@ -168,6 +168,70 @@ def test_page_encoding(site: Site, make_recipe: MakeRecipe, content_type: str, h
     assert run(make_recipe([page])).items[0]["title"] == "Caf\u00e9 \u201cNoir\u201d"
 
 
+CYRILLIC = "\u041f\u0440\u0438\u0432\u0435\u0442"
+TAG = '<meta charset="windows-1251">'
+
+
+@pytest.mark.parametrize("head", [
+    "<script>" + "x = 1;\n" * 2000 + "</script>" + TAG,
+    "<!-- " + "filler " * 2000 + " -->" + TAG,
+    '<style>a > b { color: red }</style><link rel="x" title=">">' * 200 + TAG,
+    "<!-- <meta charset='koi8-r'> -->" + TAG,
+    "<!--><!---><meta charset=windows-1251>",
+    "<script>document.write('<meta charset=\"koi8-r\">')</script>" + TAG,
+    "<title>How <meta charset=koi8-r> works</title>" + TAG,
+    '<meta name="description" content="Our charset=koi8-r guide">' + TAG,
+    '<meta name="description" content="see <meta charset=koi8-r>">' + TAG,
+    '<meta charset="no-such-name">' + TAG,
+    "<META HTTP-EQUIV=Content-Type CONTENT='text/html; charset=windows-1251'>",
+    '<meta content="text/html; charset=windows-1251" http-equiv="content-type">',
+    '<meta http-equiv="Content-Type" content="text/html"; charset="windows-1251">',
+    '<?xml version="1.0" encoding="koi8-r"?><html><head>' + TAG,
+    # Not correct, and read right all the same, as before.
+    '<meta name="content-type" content="text/html; charset=windows-1251">',
+    '<meta charset="windows-1251><link rel="x">',
+    '<html lang="en><title>x</title><meta charset=windows-1251>',
+    "<title>never closed" + TAG,
+    "<body><p>text</p>" + TAG,
+    '<?xml version="1.0" encoding="windows-1251"?><html>',
+])
+def test_the_declaration_of_a_page_is_found_where_a_browser_finds_it(head: str) -> None:
+    assert decode_body((head + CYRILLIC).encode("cp1251")) == head + CYRILLIC
+
+
+@pytest.mark.parametrize("head", [
+    "<!-- " + TAG + " -->", "<script>'" + TAG + "'</script>", '<meta name="keywords" content="charset=koi8-r, html">',
+    "<body>" + "<p>text</p>" * 1000 + TAG,  # long after the head
+    '<meta charset="utf-16">'])
+def test_what_is_no_declaration_leaves_a_page_in_utf_8(head: str) -> None:
+    assert decode_body((head + CYRILLIC).encode("utf-8")) == head + CYRILLIC
+
+
+@pytest.mark.parametrize("label", ["none", "no-such-charset", "hex", "utf-7"])
+def test_a_header_that_names_no_encoding_leaves_it_to_the_page(label: str) -> None:
+    assert decode_body((TAG + CYRILLIC).encode("cp1251"), label) == TAG + CYRILLIC
+    assert decode_body(CYRILLIC.encode("utf-8"), label) == CYRILLIC
+    assert decode_body((TAG + CYRILLIC).encode("utf-8"), "utf-8") == TAG + CYRILLIC  # a name that is one comes first
+
+
+def test_a_document_that_is_served_as_xml_goes_by_its_xml_declaration(site: Site, make_recipe: MakeRecipe) -> None:
+    declared = '<?xml version="1.0" encoding="windows-1251"?><html><head><meta charset="koi8-r"></head>'
+    body = (declared + book(CYRILLIC)).encode("cp1251")
+    for content_type, right in (("application/xhtml+xml", True), ("text/html", False)):
+        page = site.page("/enc", body, content_type)
+        assert (run(make_recipe([page], cache={"enabled": False})).items[0]["title"] == CYRILLIC) is right
+
+
+@pytest.mark.parametrize("unit", [b"<meta x ", b'<meta content="', b'<a b=">" ', b"<!--", b"<!--x-->", b"<", b"<script>",
+                                  b"<title><style>", b"<meta charset=zz>", b"<  ", b"= ", b"<!x>"])
+def test_the_declaration_of_a_large_page_is_found_quickly(unit: bytes) -> None:
+    body = unit * (3_000_000 // len(unit)) + b'c="'
+    started = time.perf_counter()
+    decode_body(body)
+    # Half a second. It was 11 seconds for the first one, and four times as much for a page twice the size.
+    assert time.perf_counter() - started < 5
+
+
 @pytest.mark.parametrize("declared_in", ["header", "meta"])
 @pytest.mark.parametrize(
     ("label", "encoding", "title"),

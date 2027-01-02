@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ from conftest import EXAMPLES, Site, book
 from scrapekit.cli import main
 from scrapekit.engine import CrawlResult, crawl
 from scrapekit.errors import RecipeError
-from scrapekit.recipe import Recipe
+from scrapekit.recipe import PaginationSpec, Recipe
 
 MakeRecipe = Callable[..., Recipe]
 
@@ -55,6 +56,29 @@ def test_start_step_and_inclusive_stop(site: Site, make_recipe: MakeRecipe) -> N
 def test_max_pages_is_a_hard_limit(site: Site, make_recipe: MakeRecipe) -> None:
     run(make_recipe([catalogue(site, *range(1, 50))], pagination=template(max_pages=2, stop=40)))
     assert targets(site) == ["/list?page=1", "/list?page=2"]
+
+
+@pytest.mark.parametrize("options", [
+    {"template": "?page={n}"}, {"template": "?offset={n}", "start": 0, "step": 25}, {"template": "/p1{n}/list", "start": 9},
+    {"template": "{n}/{n}.html", "start": 95}, {"template": "?a=2&p={n}&b=3", "start": 3, "step": 7},
+    {"template": "http://x.test/{n}/../p-{n}?q=\u00e9", "start": 998}])
+def test_the_place_of_a_page_is_read_from_its_address(options: dict[str, Any]) -> None:
+    start_url = "http://x.test/shop1/index2.html"
+    pagination = PaginationSpec(max_pages=100_000, **options)
+    for index in (0, 1, 2, 9, 10, 99, 12_345, 99_999):
+        url = pagination.template_url(start_url, index)
+        assert url is not None and pagination.template_index(start_url, url) == index
+    beyond = pagination.template_url(start_url, 100_000)
+    assert beyond is not None and pagination.template_index(start_url, beyond) is None
+    assert replace(pagination, max_pages=100_001).template_index(start_url, beyond) == 100_000
+
+
+@pytest.mark.parametrize("query", ["?page=", "?page=x", "?page=04", "?page=3", "?page=-1", "?page=14", "?page=4&b=1", "?p=4",
+                                   "?page=\u0664", "?page=" + "9" * 5000, "", "#4"])
+def test_an_address_that_is_no_page_of_the_template_has_no_place(query: str) -> None:
+    pagination = PaginationSpec(template="?page={n}", start=2, step=2, stop=12)
+    assert pagination.template_index("http://x.test/list", f"http://x.test/list{query}") is None
+    assert pagination.template_index("http://x.test/list", "http://x.test/list?page=4") == 1  # the control
 
 
 def test_a_page_whose_items_were_all_dropped_is_not_empty(site: Site, make_recipe: MakeRecipe) -> None:

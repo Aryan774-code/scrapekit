@@ -6,7 +6,7 @@ import http.client
 import socket
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -15,7 +15,9 @@ import pytest
 
 import scrapekit.cli as cli
 from scrapekit.cli import main
-from scrapekit.devserver import LOOPBACK, make_server, serve_directory
+from scrapekit.devserver import LOOPBACK, Routes, make_server, serve_directory
+
+Link = Callable[[Path, Path], None]
 
 
 def get(base_url: str, target: str) -> tuple[int, bytes]:
@@ -81,6 +83,66 @@ def test_nothing_outside_the_directory_is_served(served: str, target: str) -> No
     assert status in (200, 301, 400, 404)
     if status == 200:  # "/../" is answered like "/"
         assert body == b"<h1>home</h1>"
+
+
+@pytest.fixture
+def link() -> Iterator[Link]:
+    """Makes a symbolic link, or on Windows a junction, which needs no special rights but must lead to a directory."""
+    junctions: list[Path] = []
+
+    def make(path: Path, target: Path) -> None:
+        if sys.platform == "win32" and target.is_dir():
+            import _winapi
+            _winapi.CreateJunction(str(target), str(path))
+            junctions.append(path)
+            return
+        try:
+            path.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError as exc:
+            pytest.skip(f"cannot create a symbolic link here: {exc}")
+
+    yield make
+    for path in junctions:  # so that nobody who tidies up goes through them
+        path.rmdir()
+
+
+@pytest.mark.parametrize("routes", [None, {"/routed.html": {"delay": 0}}])
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_a_link_that_leads_out_of_the_directory_is_not_followed(tmp_path: Path, link: Link, method: str,
+                                                                routes: dict[str, Any] | None) -> None:
+    outside, root = tmp_path / "outside", tmp_path / "Site"
+    for directory in (outside, root / "real"):
+        directory.mkdir(parents=True)
+        (directory / "page.html").write_text("TOP-SECRET" if directory == outside else "inside", encoding="utf-8")
+    link(root / "out", outside)
+    link(root / "in", root / "real")
+
+    def status(target: str) -> int:
+        connection = http.client.HTTPConnection("127.0.0.1", int(base.rsplit(":", 1)[1]), timeout=5)
+        try:
+            connection.request(method, target)
+            response = connection.getresponse()
+            assert b"TOP-SECRET" not in response.read()
+            return response.status
+        finally:
+            connection.close()
+
+    served_as = Path(str(root).swapcase()) if sys.platform == "win32" else root  # the spelling does not matter there
+    with serve_directory(served_as, routes=Routes(routes) if routes else None) as base:
+        assert [status(path) for path in ("/out/page.html", "/out/", "/out", "/in/../out/page.html")] == [404] * 4
+        assert [status(path) for path in ("/real/page.html", "/in/page.html", "/in/", "/")] == [200] * 4
+        assert status("/%00") == 404
+
+
+def test_an_index_page_that_is_a_link_to_the_outside_is_not_served(tmp_path: Path, link: Link) -> None:
+    (tmp_path / "secret.html").write_text("TOP-SECRET", encoding="utf-8")
+    for name, target in (("bad", tmp_path / "secret.html"), ("good", tmp_path / "site" / "home.html")):
+        (tmp_path / "site" / name).mkdir(parents=True)
+        (tmp_path / "site" / "home.html").write_text("inside", encoding="utf-8")
+        link(tmp_path / "site" / name / "index.html", target)
+    with serve_directory(tmp_path / "site") as base:
+        assert get(base, "/bad/")[0] == 404
+        assert get(base, "/good/") == (200, b"inside")
 
 
 def test_the_server_only_listens_on_loopback(tmp_path: Path) -> None:

@@ -16,7 +16,7 @@ from scrapekit.cli import main
 from scrapekit.engine import CrawlResult, crawl, run_recipe
 from scrapekit.errors import RecipeError
 from scrapekit.recipe import Recipe, SitemapSpec
-from scrapekit.sitemap import locations
+from scrapekit.sitemap import MAX_SITEMAP_FILES, locations
 
 MakeRecipe = Callable[..., Recipe]
 DETAIL_ITEMS = {"selector": "article.book-detail", "fields": {"sku": {"attr": "data-sku"}, "title": "h2"}}
@@ -110,6 +110,27 @@ def test_a_sitemap_index_is_followed_but_not_to_other_hosts(site: Site, make_rec
                         "/part-1.xml": "ok", "/missing.xml": "error"}
     assert [item["sku"] for item in result.items] == ["PL-004"]
     assert not result.ok  # a sitemap that could not be read is a failure of the run
+
+
+@pytest.mark.parametrize("files", [MAX_SITEMAP_FILES - 1, MAX_SITEMAP_FILES + 3])  # the index is a file as well
+def test_sitemap_files_beyond_the_limit_are_in_the_report(site: Site, make_recipe: MakeRecipe, tmp_path: Path,
+                                                          files: int) -> None:
+    with_sitemaps(site, site.url("/index.xml"))
+    names = [f"/part-{number}.xml" for number in range(files)]
+    site.page("/index.xml", "<sitemapindex>" + "".join(f"<sitemap><loc>{site.url(name)}</loc></sitemap>"
+                                                       for name in [*names, names[0]]) + "</sitemapindex>")
+    for name in names:
+        site.page(name, urlset(site.url("/books/pl-004.html")))
+    result = run_recipe(sitemap_recipe(make_recipe, site), report_path=tmp_path / "run.json")
+    left = files - (MAX_SITEMAP_FILES - 1)
+    report = json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))
+    skipped = [(entry["url"], entry["kind"]) for entry in report["urls"] if entry["outcome"] == "skipped"]
+    assert skipped == ([(site.url(names[-left]), "sitemap")] if left else [])
+    assert report["totals"]["skipped"] == len(skipped) and len(site.paths()) == MAX_SITEMAP_FILES + 1
+    reasons = [page.detail for page in result.pages if page.outcome == "skipped"]
+    assert reasons == ([f"{left} sitemap file(s) were not read, this one first: at most 20 are read per entry"]
+                       if left else [])
+    assert result.ok  # like the other limits, it is no failure
 
 
 def test_a_site_without_a_sitemap_line_gives_nothing(site: Site, make_recipe: MakeRecipe) -> None:
