@@ -87,7 +87,7 @@ the file:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install ./scrapekit-0.4.3-py3-none-any.whl
+pip install ./scrapekit-0.4.4-py3-none-any.whl
 ```
 
 A release has the program and one demo site (`scrapekit demo-site`), but not
@@ -268,9 +268,9 @@ GitHub Release with the wheel and source archive.
 - **Resuming** needs the part file and journal of an interrupted run, the
   same output path and an unchanged recipe.
 - **`--retry-failed` writes a file of its own, a new one each time**; it does
-  not merge the items into the first output. It retries failed requests only,
-  not pages that were blocked, skipped or left out by the page limit, and not
-  failed sitemap files. It has only been tried against the local fixture sites.
+  not merge the items into the first output. It does not retry pages that were
+  blocked or that the first run's page limit left out, nor failed sitemap
+  files. It has only been tried against the local fixture sites.
 - **Reaching the page limit keeps items without their detail fields** when
   the limit falls in the middle of a listing page.
 - **`timeout` applies to each network operation**, not to a whole response.

@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.4.4 - 2027-01-02
+
+### Security
+
+- **`scrapekit serve` handed out files from outside its directory** when there
+  was a symbolic link, or on Windows a junction, that led there. Only paths with an
+  entry in a `--routes` file were checked. Such a path is now a 404, for `GET` and
+  `HEAD`. The server only ever listened on 127.0.0.1.
+
+### Changes you may notice
+
+- **A retry run can end with exit code 1** where it ended with 0: when the page
+  limit kept it from a failed listing page or from the pages behind it. A note says
+  so, and another retry with its report goes on from there.
+- **A retry does not replace the part file of an interrupted retry.** It writes
+  to the next free name (`out/books.retry2.csv`) instead.
+- **Pages that an interrupted run was waiting for are `skipped`** in its report,
+  with the reason, and no longer `ok`. `totals.ok` is smaller and `totals.skipped`
+  larger by their number.
+- **`check` and `run` refuse a `default` that cannot be written**: a date without
+  quotes, `.nan`, `.inf`. Until now CSV output took these. Put them in quotes to keep
+  the text.
+- **Pages can give different text than before** when their encoding was not
+  found or was taken from the wrong place. Pages already in the cache keep their
+  old text until they expire or `--refresh` is used.
+- **A robots.txt can disallow more than before** for a site that puts a
+  `Crawl-delay` between two `User-agent` lines.
+- Reports have more keys: `requested` and `start_url` in `urls`, and `unplaced`,
+  `unfinished_pages` and `already_fetched` in `retry`. Reports of 0.4.0 to 0.4.3 can
+  still be retried from.
+
+### Fixed
+
+- **An interrupted run called pages fetched that it had never asked for.** A
+  retry that was interrupted this way left nothing to retry in its report.
+- **A retry forgot the pages behind a failed one** when that one had failed
+  after a redirect, or stood after the first 20,000 pages of a URL template. The
+  number is now read from the address that was asked for first. Pages of a start
+  URL that came from a sitemap keep their place as well.
+- **A retry forgot what the page limit left out.** It ended with exit code 0, and
+  the next retry had nothing to do.
+- **A retry wrote items again** when its pagination came to a page that the
+  first run had fetched from another start URL. It now ends there.
+- **A `<meta charset>` after a long script or comment was not found**, and one
+  inside a comment, a script or a description counted. The whole head is read now.
+  A `Content-Type` header with a name that is no encoding no longer hides the tag,
+  and for HTML the tag comes before an XML declaration.
+- **Finding the encoding could take very long.** A page of 3 MB made of unclosed
+  `<meta` tags took 12 seconds, and four times as long at twice the size. Now it is
+  less than a second.
+- **A date, `.nan` or `.inf` as a `default` passed `check`** and then stopped
+  the run with a Python error, or wrote lines that are not valid JSON.
+- **An impossible date in `Retry-After` stopped the whole run.** It is now
+  ignored, like any other value that cannot be read.
+- **More than 20 sitemap files were cut off without a trace in the report.**
+  There is now one `skipped` entry that says how many were not read.
+- **`--resume` forgot the dropped items** of the first part in
+  `totals.items_dropped`.
+- **A `Crawl-delay` between two `User-agent` lines split the group**, so the
+  rules below did not apply to the first name. RFC 9309 says that only a rule ends
+  the list of names.
+- **Starting a retry over recommended `--resume`**, which a retry does not take.
+
 ## 0.4.3 - 2027-01-02
 
 ### Changes you may notice
