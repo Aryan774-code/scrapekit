@@ -53,6 +53,7 @@ class CrawlResult:
     #: resumed run only holds the items it added itself.
     item_count: int = 0
     resumed_items: int = 0  # how many of ``item_count`` were already in the part file of an interrupted run
+    resumed_pages: int = 0  # the listing pages those items came from; they are not in ``pages``
     interrupted: bool = False  # the crawl was stopped before it finished
     partial_path: Path | None = None  # where the items of an interrupted run are
     page_limit: int | None = None  # request.max_total_pages of the run
@@ -84,9 +85,13 @@ class CrawlResult:
         """True when at least one page was fetched and none failed.
 
         A page blocked by robots.txt is not a failure by itself. A run that got
-        no page at all is one: the site may be down. The exception is a retry
-        run whose report names no failed page: it has nothing to do.
+        no page at all is one: the site may be down. Pages that a resumed run
+        took over count as fetched. A retry run whose report names no failed
+        page has nothing to do and is ok; one that could not get to a failed
+        detail page again is not.
         """
+        if self.retry is not None and self.retry.get("unfinished"):
+            return False
         if self.retry is not None and not self.retry["pages"] and not self.retry["detail_pages"]:
             return not self.errors  # a retry of a report without failed pages has nothing to fetch
-        return bool(self.fetched) and not self.errors
+        return (bool(self.fetched) or self.resumed_pages > 0) and not self.errors

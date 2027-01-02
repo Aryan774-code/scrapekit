@@ -92,9 +92,10 @@ another, or declares none. scrapekit follows the byte order mark, then the
 `Content-Type` header, then `<meta charset>`, then assumes UTF-8, as
 browsers do; bytes that do not fit become `�`. Encoding names are read as
 browsers read them: `gb2312` is GB 18030, `shift_jis` is windows-31j,
-`euc-kr` is windows-949 and `iso-8859-9` is windows-1254. Pages cached by
-scrapekit 0.4.1 or older keep the text they were stored with; use `--refresh`
-once.
+`euc-kr` is windows-949, `iso-8859-9` is windows-1254, `big5` includes the
+Hong Kong characters and `euc-jp` the ones Windows added, such as `①`. Pages
+cached by scrapekit 0.4.2 or older keep the text they were stored with; use
+`--refresh` once.
 
 **An unknown entity such as `&foo;` loses its semicolon** (`&foo`). That is
 how the HTML parser scrapekit uses reads it; see the measurements page.
@@ -122,6 +123,12 @@ file.
 run.json`, then `scrapekit run RECIPE --retry-failed run.json`. The retried
 items go to `<output>.retry.<ext>`; the first output is not changed, and a
 second retry writes `<output>.retry2.<ext>`.
+
+**`note     1 failed detail page(s) could not be fetched again`**, exit code 1. The
+retry reads the listing page again to find the item. The lines below the note say
+what was in the way. If the listing page failed, retry once more with the report
+of this retry. If no item links to the detail page any more, the site has changed:
+run the recipe itself.
 
 **`note     2 page(s) that failed before the interruption are not fetched
 again now`.** `--resume` only goes on with what was not done yet. Use

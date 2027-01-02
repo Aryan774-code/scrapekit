@@ -18,6 +18,7 @@ import signal
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -295,7 +296,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     if to_stdout:  # JSON Lines unless -f says otherwise; the recipe's own format is for its own file
         recipe = replace(recipe, output=replace(output, format=args.format or "jsonl"))
     elif args.output or args.format or retry is not None:
-        path = args.output or (retry_output_path(output.path) if retry is not None else output.path)
+        default = output.path
+        if args.format and output.default_path:  # its extension is the format
+            default = default.removesuffix(output.format) + args.format
+        path = args.output or (retry_output_path(default) if retry is not None else default)
         output_format = args.format or output.format
         if args.output and not args.format:  # follow the extension of an overridden path when it is a known one
             suffix = path.rsplit(".", 1)[-1].lower() if "." in path else ""
@@ -352,6 +356,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     if result.pages_left_out:
         say(f"  stopped at request.max_total_pages ({result.page_limit}): {result.pages_left_out} URL(s) were not "
             "fetched; raise the limit or use --max-total-pages to get them")
+    if result.retry is not None and result.retry["unfinished"]:
+        left = result.retry["unfinished"]
+        say(f"  note     {len(left)} failed detail page(s) could not be fetched again:")
+        for reason, number in Counter(entry["reason"] for entry in left).items():
+            say(f"             {number}: {reason}")
+        say("           The report (--report) still names them, for another --retry-failed. If their items have left "
+            "the listing page, run the recipe itself")
     if to_stdout:
         say(f"Wrote the items to standard output ({recipe.output.format})")
     elif result.output_path is None and retry is not None and not retry.chains:

@@ -16,7 +16,8 @@ What a retry run does with a report:
 - A **detail page** whose request failed (``detail_problems`` entry, outcome
   ``error``) is fetched again. Its listing page is read once more (normally
   from the cache) to get the listing fields of the items that link to it;
-  only those items are written.
+  only those items are written. Detail pages that an earlier retry run did
+  not get to (``retry.unfinished`` in its report) are treated the same way.
 - A **sitemap file** that failed is not retried: the start URLs it would
   have given are unknown. Run the recipe again for those.
 """
@@ -24,6 +25,7 @@ What a retry run does with a report:
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -64,9 +66,10 @@ class RetryPlan:
     unplaced: int = 0  # failed listing pages that pagination.template does not give: nothing behind them is fetched
 
     def summary(self) -> dict[str, Any]:
-        """The ``retry`` object of the report of the retry run."""
+        """The ``retry`` object of the report of the retry run. The crawl fills in the two lists."""
         return {"report": self.source, "pages": self.pages, "detail_pages": self.detail_pages,
-                "sitemaps_not_retried": self.sitemaps_not_retried, "unusable": self.unusable}
+                "sitemaps_not_retried": self.sitemaps_not_retried, "unusable": self.unusable,
+                "unfinished": [], "listing_errors": []}
 
 
 def retry_output_path(path: str | Path) -> str:
@@ -135,16 +138,29 @@ def plan_retry(report: Any, recipe: Recipe, source: str = "report") -> RetryPlan
     problems = report.get("detail_problems", [])
     if not isinstance(problems, list) or not all(isinstance(entry, dict) for entry in [*report["urls"], *problems]):
         raise unusable("it is not a scrapekit run report")
+    # What a retry run left over. First runs have no "retry" object, and before scrapekit 0.4.3 it had no such lists.
+    earlier = report.get("retry") or {}
+    unfinished = earlier.get("unfinished", []) if isinstance(earlier, dict) else None
+    listing_errors = earlier.get("listing_errors", []) if isinstance(earlier, dict) else None
+    if (not isinstance(unfinished, list) or not all(isinstance(entry, dict) for entry in unfinished)
+            or not isinstance(listing_errors, list) or not all(isinstance(url, str) for url in listing_errors)):
+        raise unusable("it is not a scrapekit run report")
 
     plan = RetryPlan(source=source)
     outside: list[str] = []
     pages: dict[str, None] = {}
+    # Pages that were only read again for their detail links: the links are retried, not the pages behind them.
+    only_for_details = Counter(listing_errors)
     for entry in report["urls"]:
         if entry.get("outcome") != "error":
             continue
         if entry.get("kind") == "sitemap":
             plan.sitemaps_not_retried += 1
         elif entry.get("kind") == "page":
+            named = entry.get("url")
+            if isinstance(named, str) and only_for_details[named] > 0:
+                only_for_details[named] -= 1
+                continue
             url = _checked(entry.get("url"), recipe, outside)
             if url is None:
                 plan.unusable += 1
@@ -152,9 +168,7 @@ def plan_retry(report: Any, recipe: Recipe, source: str = "report") -> RetryPlan
                 pages[url] = None
 
     details: dict[str, dict[str, None]] = {}  # listing page -> the failed detail links found on it
-    for entry in problems:
-        if entry.get("outcome") != "error":
-            continue
+    for entry in [*(problem for problem in problems if problem.get("outcome") == "error"), *unfinished]:
         page_url = _checked(entry.get("page_url"), recipe, outside)
         link = _checked(entry.get("url"), recipe, outside)
         if page_url is None or link is None or recipe.detail is None:

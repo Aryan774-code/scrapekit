@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.4.3 - 2027-01-02
+
+### Changes you may notice
+
+- **`-f jsonl` writes to `out/<name>.jsonl`** when the recipe has no
+  `output.path`. It used to write JSON Lines into `out/<name>.csv`. A recipe
+  that names its path is not affected, and neither is `-o`. To `--resume` a run
+  that 0.4.2 left unfinished this way, name the old file with `-o out/<name>.csv`.
+- **A retry run can end with exit code 1** where it ended with 0: when it did
+  not get to a failed detail page again. A note says why.
+- **A resumed run can end with exit code 0** where it ended with 1: when
+  everything had been fetched before the interruption.
+- The `retry` object of a report has two more keys, `unfinished` and
+  `listing_errors`. Reports of 0.4.0 to 0.4.2 can still be retried from.
+- Pages labelled `big5` or `euc-jp`, or with a name that was not known before
+  (`x-cp1251`, `windows-949`, `x-mac-roman` and about 50 more), can give
+  different text than before, where there were `�` characters or wrong ones.
+  Pages already in the cache keep their old text until they expire or
+  `--refresh` is used.
+
+### Fixed
+
+- **`-f jsonl` overwrote an earlier CSV file** with JSON Lines, because the
+  default file name was made before `-f` was looked at.
+- **A retry could give up a detail page without a word.** When its item was no
+  longer on the listing page, nothing was written or requested, the exit code
+  was 0 and the new report had nothing left to retry. Such a page now stays in
+  the report.
+- **A retry of a retry could fetch far too much.** When the listing page of a
+  failed detail page failed in the first retry, the second one took it for a
+  page of its own: it wrote all its items and followed every page behind it.
+- **A complete resumed run could end with exit code 1**, when it was
+  interrupted while asking for the page after the last one. If the pages before
+  had no items, the output file was not written either.
+- **More encoding names mean what they mean in a browser.** `big5` pages lost
+  `碁`, `裏` and `恒`, `euc-jp` pages lost `①` and `㈱`, and the browsers' other
+  names for known encodings were read as UTF-8.
+- **Lists with unclosed `<li>` elements are read quickly.** 800 items took about
+  15 seconds, and doubling the list took at least four times as long. Now it is a
+  fraction of a second. The items are the same.
+
 ## 0.4.2 - 2027-01-01
 
 ### Changes you may notice

@@ -164,6 +164,7 @@ class OutputSpec:
     path: str = "out/items.csv"
     include_source: bool = False
     escape_formulas: bool = False  # CSV only: defuse cells a spreadsheet would run as a formula
+    default_path: bool = False  # the recipe names no path, so ``path`` was made from its name and the format
 
 
 @dataclass(frozen=True)
@@ -642,6 +643,7 @@ def _parse_output(value: Any, recipe_name: str, problems: list[str]) -> OutputSp
     if output_format not in OUTPUT_FORMATS:
         problems.append(f"output.format must be one of {', '.join(OUTPUT_FORMATS)}")
         output_format = "csv"
+    default_path = path is None
     if path is None:
         # The name becomes a file name here. With a separator in it, such as
         # "../../x", the file would land outside "out" without the recipe
@@ -653,4 +655,5 @@ def _parse_output(value: Any, recipe_name: str, problems: list[str]) -> OutputSp
         path = f"out/{recipe_name}.{output_format}"
     return OutputSpec(format=output_format, path=path,
                       include_source=_boolean(section, "include_source", False, "output", problems),
-                      escape_formulas=_boolean(section, "escape_formulas", False, "output", problems))
+                      escape_formulas=_boolean(section, "escape_formulas", False, "output", problems),
+                      default_path=default_path)

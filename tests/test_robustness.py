@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from encodings import aliases
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ import pytest
 
 from conftest import Site, book
 from scrapekit.cache import DiskCache
+from scrapekit import charset
 from scrapekit.charset import decode_body
 from scrapekit.cli import main
 from scrapekit.engine import CrawlResult, crawl
@@ -173,7 +175,13 @@ def test_page_encoding(site: Site, make_recipe: MakeRecipe, content_type: str, h
      ("x-gbk", "gb18030", "\u9555"), ("Shift_JIS", "cp932", "\u2460 \u9ad9\u6a4b"), ("x-sjis", "cp932", "\u6771\u4eac"),
      ("euc-kr", "cp949", "\ub620\ubc29\uac01\ud558"), ("ks_c_5601-1987", "cp949", "\ubdc1"),
      ("x-euc-jp", "euc_jp", "\u6771\u4eac"), ("iso-8859-9", "cp1254", "\u015eehir \u201c5 \u20ac\u201d"),
-     ("tis-620", "cp874", "\u0e44\u0e17\u0e22 \u201c5 \u20ac\u201d")])
+     ("tis-620", "cp874", "\u0e44\u0e17\u0e22 \u201c5 \u20ac\u201d"),
+     ("big5", "cp950", "\u7e41\u9ad4 \u7881\u88cf\u6052\u92b9 \u20ac"), ("Big5", "big5hkscs", "\u43f0 \u3041\u2460"),
+     ("x-x-big5", "cp950", "\u88cf"), ("windows-949", "cp949", "\ub620\ubc29\uac01\ud558"),
+     ("x-cp1251", "cp1251", "\u041f\u0440\u0438\u0432\u0435\u0442"), ("koi", "koi8_r", "\u041f\u0440\u0438\u0432\u0435\u0442"),
+     ("x-mac-roman", "mac_roman", "Caf\u00e9 \u20ac"), ("x-mac-ukrainian", "mac_cyrillic", "\u0490\u0491 \u20ac"),
+     ("logical", "iso8859_8", "\u05e9\u05dc\u05d5\u05dd"), ("iso88592", "iso8859_2", "\u017b\u00f3\u0142\u0107"),
+     ("x-unicode20utf8", "utf-8", "\u20b9 \u65e5\u672c")])
 def test_an_encoding_label_means_what_it_means_in_a_browser(site: Site, make_recipe: MakeRecipe, label: str,
                                                             encoding: str, title: str, declared_in: str) -> None:
     head, content_type = f'<meta charset="{label}">', "text/html"
@@ -183,7 +191,27 @@ def test_an_encoding_label_means_what_it_means_in_a_browser(site: Site, make_rec
     assert run(make_recipe([page])).items[0]["title"] == title
 
 
-@pytest.mark.parametrize("encoding", ["gb2312", "gbk", "shift_jis", "euc_kr", "iso8859-9", "iso8859-11", "tis-620"])
+@pytest.mark.parametrize("label", ["euc-jp", "x-euc-jp"])
+def test_euc_jp_has_the_characters_of_windows(label: str) -> None:
+    # \u2460 and \u3231 are in row 13, \u7e8a and \u2170 in rows 89 to 92; the last pair has no character.
+    body = b"\xad\xa1\xad\xea " + "\u682a\u5f0f".encode("euc_jp") + b" \xf9\xa1\xfc\xf1 \xa9\xa1a"
+    assert decode_body(body, label) == "\u2460\u3231 \u682a\u5f0f \u7e8a\u2170 \ufffd\ufffda"
+    assert decode_body(b"a\xad", label) == "a\ufffd"
+
+
+def test_no_encoding_name_can_stop_a_page_from_being_read() -> None:
+    names = {*aliases.aliases, *aliases.aliases.values(), *charset._LABELS, *charset._READ_AS, "", "no-such", "a\0b",
+             "\u00e9", "x" * 300, "undefined", "unicode", "x-user-defined", "replacement"}
+    bodies = [bytes(range(256)), bytes(range(255, -1, -1)), b"\xa3", b"\xad", b"\x8f\xa1", b"\xc6\xcf\xf9", b""]
+    for name in names:
+        for body in bodies:
+            decode_body(body, name).encode("utf-8")
+            decode_body(f'<meta charset="{name}">'.encode() + body).encode("utf-8")
+    assert all(charset.codecs.lookup(codec) for codec in charset._LABELS.values())
+
+
+@pytest.mark.parametrize("encoding", ["gb2312", "gbk", "shift_jis", "euc_kr", "iso8859-9", "iso8859-11", "tis-620",
+                                      "euc_jp", "iso2022_jp"])
 def test_a_page_that_is_correct_as_declared_reads_as_declared(encoding: str) -> None:
     # Everything the encoding has, without the control characters 0x80 to 0x9f, which browsers read as punctuation,
     # and without the Korean syllables that Python spells out in eight bytes beginning with the filler U+3164, which

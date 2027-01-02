@@ -42,7 +42,7 @@ made of letters, `-` or `_`: such a user agent can only be addressed by the
 | Option | Meaning |
 | --- | --- |
 | `-o PATH`, `--output PATH` | override `output.path`; a `.csv` or `.jsonl` extension also sets the format unless `-f` is given. `-o -` writes the items to standard output instead, as JSON Lines unless `-f csv` is given, and sends everything else to standard error |
-| `-f csv\|jsonl`, `--format csv\|jsonl` | override `output.format` |
+| `-f csv\|jsonl`, `--format csv\|jsonl` | override `output.format`; without `output.path` in the recipe the file is `out/<name>.<format>` with this format. An `output.path` in the recipe is used as it is |
 | `--max-pages N` | override `pagination.max_pages` (pages per start URL), 1 to 100000 |
 | `--max-total-pages N` | override `request.max_total_pages` (pages of every kind in the whole run), 1 to 1000000 |
 | `--no-cache` | neither read nor write the response cache |
@@ -83,8 +83,8 @@ to end. `scrapekit run "$(scrapekit demo-recipe --path)"` scrapes it.
 
 | Code | `check` | `run` | `serve` | `demo-site` |
 | --- | --- | --- | --- | --- |
-| 0 | the recipe is valid (and the probe matched an item) | at least one page was fetched and none failed; or a `--retry-failed` report named no failed page | - | it was stopped |
-| 1 | the probe could not fetch the page or matched nothing | a page failed, or no page was fetched at all | - | - |
+| 0 | the recipe is valid (and the probe matched an item) | at least one page was fetched and none failed; or a `--retry-failed` report named no failed page. After `--resume` the pages of the interrupted run count as fetched | - | it was stopped |
+| 1 | the probe could not fetch the page or matched nothing | a page failed, no page was fetched at all, or `--retry-failed` did not get to a failed detail page again | - | - |
 | 2 | the recipe is invalid, or the arguments are | invalid recipe or arguments, unwritable output or report, a `--resume` that does not fit, a report `--retry-failed` cannot use | the directory, port or routes file cannot be used | the port cannot be used |
 | 130 | interrupted with Ctrl+C | interrupted with Ctrl+C; the part file is kept | stopped with Ctrl+C, which is how it is meant to end | - |
 
@@ -368,8 +368,14 @@ robots.txt is fetched and obeyed again, and `Crawl-delay`, the rate limit,
 been written by scrapekit 0.4 for a recipe of the same name, and every
 address in it must be on the recipe's `allowed_hosts`; otherwise the command
 ends with exit code 2 before any request. `--retry-failed` cannot be
-combined with `--resume`. The report of a retry run can be used for another
-retry.
+combined with `--resume`.
+
+The report of a retry run can be used for another retry. A failed detail page
+that the retry did not get to stays in it, under `retry.unfinished`: when its
+listing page failed, when no item there links to it any more, or when the page
+limit was reached. A note says how many there are and why, and the exit code is
+1. If an item has moved to another listing page, a retry cannot find it: run the
+recipe itself.
 
 ## Run report
 

@@ -31,13 +31,14 @@ against the demo site that ships inside scrapekit and is only ever served on
 
 | Code | Meaning | Standard output in a machine mode |
 | --- | --- | --- |
-| 0 | success. `run`: at least one page was fetched and none failed (a retry run whose report names no failed page also ends with 0). `check`: the recipe is valid and, with `--probe`, an item matched. `demo-site`: it was stopped | the JSON |
-| 1 | partial or empty result. `run`: a page failed, or no page was fetched at all; what could be fetched was written. `check --probe`: the first page could not be fetched or no item matched | the JSON, complete |
+| 0 | success. `run`: at least one page was fetched and none failed (a retry run whose report names no failed page also ends with 0; after `--resume`, the pages of the interrupted run count as fetched). `check`: the recipe is valid and, with `--probe`, an item matched. `demo-site`: it was stopped | the JSON |
+| 1 | partial or empty result. `run`: a page failed, no page was fetched at all, or a retry run did not get to a failed detail page again (`retry.unfinished`); what could be fetched was written. `check --probe`: the first page could not be fetched or no item matched | the JSON, complete |
 | 2 | bad usage or bad input: unknown option, invalid or unreadable recipe, unwritable output or report, a report that `--retry-failed` cannot use, a port that cannot be opened. The two cannot be told apart by the code; the message on standard error says which | empty, except `check --json`, which prints an object with `"valid": false` |
 | 130 | interrupted with Ctrl+C (`check`, `run`, `serve`) | empty; `run --report PATH` still writes the report, with `"status": "interrupted"` |
 
 `run` tells "some pages failed" (`totals.ok` > 0) from "nothing was fetched"
-(`totals.ok` = 0) in the report, not in the exit code. A page that robots.txt
+(`totals.ok` = 0) in the report, not in the exit code. (After `--resume`,
+`totals.ok` counts the pages of the second part only.) A page that robots.txt
 disallows is not a failure. The `exit_code` key of the report and of the
 `check` object repeats the code the command ends with.
 
@@ -55,7 +56,7 @@ without `--json`. `-q` leaves out the line per page on standard error.
 ```json
 {
   "schema_version": 1,
-  "scrapekit_version": "0.4.2",
+  "scrapekit_version": "0.4.3",
   "recipe": "demo_books",
   "status": "complete",
   "exit_code": 0,
@@ -185,6 +186,8 @@ or the saved output of `--json`):
   fields (from the cache when the cache is on and the entry is fresh;
   otherwise it is one more request), and only the items that link to a
   failed detail page are written;
+- every `retry.unfinished` entry, in the report of a retry run, is treated the
+  same way;
 - failed sitemap files are not retried (`retry.sitemaps_not_retried`).
 
 The items go to a file of their own: `<output>.retry.<ext>` beside the
@@ -212,8 +215,19 @@ The report of a retry run has the same shape as any run report, with:
 
 <!-- example: retry -->
 ```json
-{"report": "first.json", "pages": 1, "detail_pages": 0, "sitemaps_not_retried": 0, "unusable": 0}
+{"report": "first.json", "pages": 1, "detail_pages": 0, "sitemaps_not_retried": 0, "unusable": 0, "unfinished": [], "listing_errors": []}
 ```
+
+`unfinished` lists the failed detail pages that this run did not get to, each
+with `page_url`, `url` and `reason`: the listing page failed or is now blocked,
+no item on it links to the detail page any more, or the page limit was reached.
+Nothing was written for them, except that an item whose detail page fell behind
+the page limit is written without its detail fields. When the list is not empty
+the exit code is 1, and another retry with this report tries them again. A detail
+page that was requested and failed again is in `detail_problems`, as in any run.
+`listing_errors` names the pages in `urls` that failed and were only read for
+their detail links, so that a further retry does not follow the pages behind
+them. Both lists are new in 0.4.3; reports without them can be used as before.
 
 A report that names no failed page gives exit code 0, no request and no
 output file.
