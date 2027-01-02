@@ -49,6 +49,7 @@ Reporter = Callable[[str], None]
 
 #: Answers that mean "there is no such page" when counting up a URL template.
 END_STATUSES = frozenset({404, 410})
+NOT_REACHED = "the run was stopped before it was fetched"
 
 
 @dataclass
@@ -204,6 +205,8 @@ async def _crawl(
     result.started_at = datetime.now(UTC)
     visited: set[str] = set(resume.visited) if resume else set()
     started = time.monotonic()
+    plans: list[RetryChain | None] = []
+    unfinished: dict[int, dict[str, str]] = {}  # a retry: failed detail pages it has not got to yet, by chain, and why
 
     try:
         async with Fetcher(user_agent=recipe.user_agent, request=recipe.request, cache=cache, refresh=refresh,
@@ -214,10 +217,10 @@ async def _crawl(
             if resume is not None:  # the pages of the interrupted run are part of this run's total
                 fetcher.pages = resume.pages
 
-            plans: list[RetryChain | None]
             if resume is not None:
                 seeds, chains = resume.seeds, resume.chains
                 result.item_count = result.resumed_items = resume.items
+                result.resumed_pages = resume.pages
                 fetcher.log.extend(resume.failed)
                 result.pages.extend(PageResult(record.url, "error", detail=record.detail, kind=record.kind)
                                     for record in resume.failed)
@@ -243,11 +246,18 @@ async def _crawl(
             if follower is not None and resume is not None:
                 follower.recall(resume.problems)
             pagination = recipe.pagination
+            for number, chain in enumerate(plans):
+                if chain is not None and chain.detail_links is not None:
+                    unfinished[number] = dict.fromkeys(sorted(chain.detail_links), NOT_REACHED)
 
             async def follow_chain(number: int, start_url: str, progress: ChainProgress,
                                    plan: RetryChain | None) -> None:
                 def stop(url: str, outcome: str, reason: str, *, label: str | None = None,
                          logged_as: str = "", failed: UrlRecord | None = None) -> None:
+                    if number in unfinished:
+                        unfinished[number] = dict.fromkeys(unfinished[number], f"the listing page: {reason}")
+                        if failed is not None and result.retry is not None:
+                            result.retry["listing_errors"].append(failed.url)
                     collector.add(number, _Batch(pages=[PageResult(url, outcome, detail=reason)],
                                                  failed=[failed] if failed else [], visited=(url,)))
                     if outcome in ("skipped", "end"):  # the fetcher does not know about these decisions
@@ -277,7 +287,9 @@ async def _crawl(
                         break
                     try:
                         page = await fetcher.fetch(url)
-                    except PageLimitReached:
+                    except PageLimitReached as exc:
+                        if number in unfinished:
+                            unfinished[number] = dict.fromkeys(unfinished[number], f"the listing page: {exc.reason}")
                         # No entry per URL: thousands of start URLs may end here, and the limit is there to
                         # keep the bookkeeping small. Fetcher.left_out counts them.
                         break
@@ -306,6 +318,7 @@ async def _crawl(
                     rows, dropped = extract_rows(soup, recipe, page.url)
                     if plan is not None and plan.detail_links is not None:
                         rows, dropped = [row for row in rows if _link_of(row) in plan.detail_links], 0
+                        unfinished[number] = dict.fromkeys(unfinished[number], "no item on the listing page links to it")
                     matched = len(rows) + dropped
                     batch = _Batch(pages=[PageResult(page.url, "ok", items=len(rows), from_cache=page.from_cache)],
                                    dropped=dropped, visited=tuple(dict.fromkeys((url, page.url))))
@@ -320,6 +333,15 @@ async def _crawl(
                         batch.items, batch.problems, batch.failed = details.items, details.problems, details.failed
                         batch.pages.extend(details.pages)
                         batch.dropped += details.dropped
+                        if number in unfinished:
+                            limited = {problem.url: problem.reason for problem in details.problems
+                                       if problem.outcome == "skipped"}
+                            for row in rows:
+                                link = _link_of(row)
+                                if link is not None and row.link in limited:
+                                    unfinished[number][link] = limited[row.link]
+                                elif link is not None:
+                                    unfinished[number].pop(link, None)
 
                     if plan is not None and not plan.follow:
                         url = None
@@ -346,6 +368,10 @@ async def _crawl(
                 say(f"  limit    request.max_total_pages ({fetcher.max_pages}) reached; "
                     f"{fetcher.left_out} URL(s) were not fetched")
     finally:
+        if result.retry is not None:
+            result.retry["unfinished"] = [
+                {"page_url": chain.url, "url": link, "reason": reason} for number, chain in enumerate(plans)
+                if chain is not None for link, reason in unfinished.get(number, {}).items()]
         result.duration = time.monotonic() - started
 
 
@@ -500,7 +526,7 @@ def run_recipe(
     try:
         if items_out is not None:
             stream.commit()
-        elif result.fetched or result.resumed_items:
+        elif result.fetched or result.resumed_pages:
             result.output_path = stream.commit()
         else:  # keep the output of an earlier run: the site may just be down
             stream.discard()

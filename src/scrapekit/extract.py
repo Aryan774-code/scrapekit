@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections.abc import Sequence, Set
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin
@@ -90,16 +90,49 @@ def convert(value: str | None, spec: FieldSpec) -> Any:
     return value
 
 
-def extract_field(item: Tag, spec: FieldSpec, base_url: str, nested: Set[int] = frozenset()) -> Any:
+class _NestedItems:
+    """Finds what belongs to an item on a page where items lie inside items.
+
+    That happens in comment threads, and with ``<li>`` elements that were never
+    closed (html.parser does not close them the way a browser does). What a
+    selector finds belongs to the innermost item around it. Each selector is
+    run once for the whole page: with 800 unclosed items, running it on every
+    item would look at every element up to 800 times.
+    """
+
+    def __init__(self, soup: BeautifulSoup, items: Sequence[Tag]) -> None:
+        self._soup = soup
+        self._items = {id(item) for item in items}
+        self._found: dict[str, dict[int, list[Tag]]] = {}
+
+    def select(self, item: Tag, selector: str) -> list[Tag]:
+        """Return what ``selector`` finds inside ``item`` and not inside an item nested in it."""
+        if "scope" in selector.lower() or "\\" in selector:  # ":scope" is another element for every item
+            return [element for element in item.select(selector) if self._owner(element) == id(item)]
+        if selector not in self._found:
+            found = self._found[selector] = {}
+            for element in self._soup.select(selector):
+                owner = self._owner(element)
+                if owner is not None:
+                    found.setdefault(owner, []).append(element)
+        return self._found[selector].get(id(item), [])
+
+    def _owner(self, element: Tag) -> int | None:
+        """The ``id()`` of the innermost item around ``element``; ``None`` for an item, which is no item's field."""
+        if id(element) in self._items:
+            return None
+        return next((id(parent) for parent in element.parents if id(parent) in self._items), None)
+
+
+def extract_field(item: Tag, spec: FieldSpec, base_url: str, nested: _NestedItems | None = None) -> Any:
     """Extract one field from an item element; falls back to the field's default.
 
-    ``nested`` holds the ``id()`` of the item elements that lie inside this
-    one. What is found inside them belongs to them and is left out.
+    ``nested`` is given for a page on which items lie inside items.
     """
     if spec.selector is None:
         elements = [item]
-    elif nested:
-        elements = [element for element in item.select(spec.selector) if _owner(element, item, nested) is item]
+    elif nested is not None:
+        elements = nested.select(item, spec.selector)
         elements = elements if spec.many else elements[:1]
     elif spec.many:
         elements = item.select(spec.selector)
@@ -114,18 +147,8 @@ def extract_field(item: Tag, spec: FieldSpec, base_url: str, nested: Set[int] = 
     return values[0] if values else spec.default
 
 
-def _owner(element: Tag, item: Tag, nested: Set[int]) -> Tag:
-    """The innermost item element that ``element`` lies in: ``item`` itself, or one nested inside it."""
-    current: Tag | None = element
-    while current is not None and current is not item:
-        if id(current) in nested:
-            return current
-        current = current.parent
-    return item
-
-
 def extract_fields(element: Tag, specs: Sequence[FieldSpec], base_url: str,
-                   nested: Set[int] = frozenset()) -> dict[str, Any] | None:
+                   nested: _NestedItems | None = None) -> dict[str, Any] | None:
     """Extract several fields; ``None`` when a field marked ``required`` has no value."""
     values: dict[str, Any] = {}
     for spec in specs:
@@ -145,16 +168,12 @@ def extract_rows(soup: BeautifulSoup, recipe: Recipe, page_url: str) -> tuple[li
     rows: list[Row] = []
     dropped = 0
     elements = soup.select(recipe.item_selector)
-    # Items inside items: comment threads, or <li> elements that were never closed (html.parser does not
-    # close them the way a browser does). A field then belongs to the innermost item around it.
     matched = {id(element) for element in elements}
-    inside: dict[int, set[int]] = {}
+    nested = None
+    if any(id(parent) in matched for element in elements for parent in element.parents):
+        nested = _NestedItems(soup, elements)
     for element in elements:
-        for parent in element.parents:
-            if id(parent) in matched:
-                inside.setdefault(id(parent), set()).add(id(element))
-    for element in elements:
-        item = extract_fields(element, recipe.fields, base_url, inside.get(id(element), frozenset()))
+        item = extract_fields(element, recipe.fields, base_url, nested)
         if item is None:
             dropped += 1
             continue
@@ -162,9 +181,12 @@ def extract_rows(soup: BeautifulSoup, recipe: Recipe, page_url: str) -> tuple[li
             item["source_url"] = page_url
         row = Row(item)
         if recipe.detail is not None:
-            target = element if recipe.detail.link is None else next(
-                (found for found in element.select(recipe.detail.link)
-                 if _owner(found, element, inside.get(id(element), frozenset())) is element), None)
+            if recipe.detail.link is None:
+                target: Tag | None = element
+            elif nested is not None:
+                target = next(iter(nested.select(element, recipe.detail.link)), None)
+            else:
+                target = element.select_one(recipe.detail.link)
             href = target.get(recipe.detail.attr) if target is not None else None
             if href:
                 try:
