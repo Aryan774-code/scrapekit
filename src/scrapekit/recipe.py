@@ -7,6 +7,8 @@ bad regular expressions and non-HTTP URLs are all reported by
 
 from __future__ import annotations
 
+import datetime
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -40,6 +42,7 @@ MAX_PAGE_NUMBER = 10**9
 MAX_SITEMAP_URLS = 100_000
 MAX_RECIPE_VALUES = 1_000_000  # scalars, lists and mappings in one recipe, aliases expanded
 MAX_RECIPE_DEPTH = 50
+_MOST_DIGITS = len(str(MAX_PAGE_NUMBER + MAX_PAGES * MAX_PAGE_NUMBER))  # of a page number that pagination can reach
 
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _FIELD_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -124,7 +127,48 @@ class PaginationSpec:
         number = self.start + index * self.step
         if self.template is None or (self.stop is not None and number > self.stop):
             return None
-        return normalize_url(urljoin(start_url, self.template.replace("{n}", str(number))))
+        return self._filled_in(self.template, start_url, str(number))
+
+    @staticmethod
+    def _filled_in(template: str, start_url: str, number: str) -> str:
+        return normalize_url(urljoin(start_url, template.replace("{n}", number)))
+
+    def template_prefix(self, start_url: str) -> str | None:
+        """Return what the URLs of a template begin with, up to the page number; ``None`` if there is no such thing."""
+        shape = self._shape(start_url)
+        return shape[0][:shape[1]] if shape is not None else None
+
+    def _shape(self, start_url: str) -> tuple[str, int, int] | None:
+        """The URL of a page with a number of one digit, where that digit is, and how often it occurs."""
+        if self.template is None:
+            return None
+        try:
+            one, two = (self._filled_in(self.template, start_url, number) for number in "12")
+        except ValueError:
+            return None
+        places = [place for place, (left, right) in enumerate(zip(one, two)) if left != right]
+        return one, places[0] if places else len(one), len(places)
+
+    def template_index(self, start_url: str, url: str) -> int | None:
+        """Return the 0-based position of ``url`` among the pages of a template: the reverse of :meth:`template_url`.
+
+        The number is read from ``url``, not searched for. ``None`` when ``url`` is no page of the template, or
+        one after ``stop`` or ``max_pages``.
+        """
+        shape = self._shape(start_url)
+        if shape is None:
+            return None
+        one, place, times = shape
+        number = self.start  # a template that has {n} only in the fragment gives one and the same URL
+        if times:
+            digits = url[place:place + 1 + (len(url) - len(one)) // times]
+            if not (digits.isascii() and digits.isdecimal()) or len(digits) > _MOST_DIGITS:
+                return None
+            number = int(digits)
+        index, rest = divmod(number - self.start, self.step)
+        if rest or not 0 <= index < self.max_pages or self.template_url(start_url, index) != url:
+            return None
+        return index
 
 
 @dataclass(frozen=True)
@@ -543,6 +587,24 @@ def _check_field_collisions(fields: list[FieldSpec], detail: DetailSpec | None, 
         problems.append(f"{section}.fields.source_url: the name is taken by the column that output.include_source adds")
 
 
+def _unwritable(value: Any) -> str | None:
+    """Say what ``value`` (a field's ``default``) contains that neither CSV nor JSON Lines can hold, if anything."""
+    if isinstance(value, (list, dict)):
+        parts = [*value, *value.values()] if isinstance(value, dict) else value
+        return next((problem for problem in map(_unwritable, parts) if problem is not None), None)
+    if isinstance(value, datetime.date):  # datetime.datetime is one, too
+        return f"the {'date and time' if isinstance(value, datetime.datetime) else 'date'} {value}"
+    if isinstance(value, float) and not math.isfinite(value):
+        return f"{value}, which is not a finite number"
+    try:
+        json.dumps(value, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return "text with half of a surrogate pair, which is no character"
+    except (TypeError, ValueError):  # for example !!binary, !!set, or a number of thousands of digits
+        return f"a value of the type {type(value).__name__} that cannot be written"
+    return None
+
+
 def _parse_field(name: Any, spec: Any, section: str, problems: list[str]) -> FieldSpec | None:
     label = f"{section}.{name}"
     if not isinstance(name, str) or not _FIELD_NAME.match(name):
@@ -573,6 +635,10 @@ def _parse_field(name: Any, spec: Any, section: str, problems: list[str]) -> Fie
     field_type = spec.get("type", "str")
     if field_type not in FIELD_TYPES:
         problems.append(f"{label}.type must be one of {', '.join(FIELD_TYPES)}")
+    unwritable = _unwritable(spec.get("default"))
+    if unwritable is not None:
+        problems.append(f"{label}.default is {unwritable}; put it in quotes if it is meant as text (allowed are text, "
+                        "finite numbers, true, false, null, and lists and mappings of them)")
     many = _boolean(spec, "many", False, label, problems)
     required = _boolean(spec, "required", False, label, problems)
     absolute = _boolean(spec, "absolute", False, label, problems)

@@ -20,9 +20,9 @@ from fnmatch import fnmatchcase
 from urllib.parse import urlsplit
 
 from scrapekit.errors import FetchError, PageLimitReached, RobotsDisallowed
-from scrapekit.fetcher import Fetcher
+from scrapekit.fetcher import Fetcher, UrlRecord
 from scrapekit.recipe import SitemapSpec
-from scrapekit.results import PageResult
+from scrapekit.results import HOST_NOT_ALLOWED, PageResult
 from scrapekit.robots import origin_of
 from scrapekit.urls import host_of, resolve_link
 
@@ -80,12 +80,17 @@ async def sitemap_urls(fetcher: Fetcher, spec: SitemapSpec, allowed_hosts: froze
         if url in seen_files:
             continue
         if len(seen_files) >= MAX_SITEMAP_FILES:
-            say(f"  sitemap  stopped after {MAX_SITEMAP_FILES} sitemap files")
+            # One entry for all of them: an index can list 50000 files.
+            left = len({url, *queue} - seen_files)
+            reason = f"{left} sitemap file(s) were not read, this one first: at most {MAX_SITEMAP_FILES} are read per entry"
+            fetcher.log.append(UrlRecord(url, "sitemap", "skipped", detail=reason))
+            pages.append(PageResult(url, "skipped", detail=reason, kind="sitemap"))
+            say(f"  skipped  {url}  [{reason}]")
             break
         seen_files.add(url)
 
         if host_of(url) not in allowed_hosts:
-            reason = "host not in allowed_hosts"
+            reason = HOST_NOT_ALLOWED
             fetcher.note(url, "sitemap", "skipped", reason)
             pages.append(PageResult(url, "skipped", detail=reason, kind="sitemap"))
             say(f"  skipped  {url}  [{reason}]")

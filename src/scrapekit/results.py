@@ -10,6 +10,10 @@ from typing import Any
 from scrapekit.fetcher import FetchStats, UrlRecord
 
 
+#: Why a URL on a host that the recipe does not name was not followed.
+HOST_NOT_ALLOWED = "host not in allowed_hosts"
+
+
 @dataclass(frozen=True)
 class PageResult:
     """What happened for one URL."""
@@ -86,12 +90,22 @@ class CrawlResult:
 
         A page blocked by robots.txt is not a failure by itself. A run that got
         no page at all is one: the site may be down. Pages that a resumed run
-        took over count as fetched. A retry run whose report names no failed
-        page has nothing to do and is ok; one that could not get to a failed
-        detail page again is not.
+        took over count as fetched. A retry run is ok when it leaves nothing for
+        another one: also when its report names no failed page, or when the
+        failed page turns out to lead to one that was already written, or to
+        the end of the list. It is not ok when it could not get to a page again.
         """
-        if self.retry is not None and self.retry.get("unfinished"):
+        if self.errors:
             return False
-        if self.retry is not None and not self.retry["pages"] and not self.retry["detail_pages"]:
-            return not self.errors  # a retry of a report without failed pages has nothing to fetch
-        return (bool(self.fetched) or self.resumed_pages > 0) and not self.errors
+        if self.retry is not None:
+            if self.retry.get("unfinished") or self.retry.get("unfinished_pages"):
+                return False
+            if not self.retry["pages"] and not self.retry["detail_pages"]:
+                return True  # a retry of a report without failed pages has nothing to fetch
+            if any(
+                page.outcome == "end" or page.outcome == "skipped" and page.detail != HOST_NOT_ALLOWED
+                for page in self.pages
+                if page.kind == "page"
+            ):
+                return True
+        return bool(self.fetched) or self.resumed_pages > 0

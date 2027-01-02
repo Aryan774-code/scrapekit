@@ -34,10 +34,10 @@ from scrapekit.cache import DiskCache
 from scrapekit.detail import DetailFollower
 from scrapekit.errors import FetchError, PageLimitReached, RobotsDisallowed, ScrapekitError
 from scrapekit.extract import Row, extract_rows, find_next_url, parse_html
-from scrapekit.fetcher import Fetcher, UrlRecord
+from scrapekit.fetcher import NOT_REACHED, NOT_WRITTEN, Fetcher, UrlRecord
 from scrapekit.recipe import Recipe
 from scrapekit.report import write_report
-from scrapekit.results import CrawlResult, DetailProblem, PageResult
+from scrapekit.results import HOST_NOT_ALLOWED, CrawlResult, DetailProblem, PageResult
 from scrapekit.retry import RetryChain, RetryPlan, retry_output_path
 from scrapekit.sitemap import sitemap_urls
 from scrapekit.urls import host_of, normalize_url
@@ -49,7 +49,6 @@ Reporter = Callable[[str], None]
 
 #: Answers that mean "there is no such page" when counting up a URL template.
 END_STATUSES = frozenset({404, 410})
-NOT_REACHED = "the run was stopped before it was fetched"
 
 
 @dataclass
@@ -63,6 +62,7 @@ class _Batch:
     failed: list[UrlRecord] = field(default_factory=list)  # the requests that failed
     progress: ChainProgress | None = None  # where the chain stands after this page; None for a page without items
     visited: tuple[str, ...] = ()
+    record: UrlRecord | None = None  # the log entry of the listing page
 
 
 class _Collector:
@@ -77,8 +77,21 @@ class _Collector:
         self._noted = set(finished)  # ... and whose end is already in the journal
         self._waiting: dict[int, list[_Batch]] = {}
         self._front = 0  # the first chain that is not finished; only its batches go straight out
+        self._held: dict[int, UrlRecord] = {}  # log entries of pages that were read and not written yet
         self._failure: _Batch | None = None  # the failed request that ended the chain at the front
         self._advance()
+
+    def expect(self, record: UrlRecord) -> None:
+        """Remember a listing page that was read: until its batch is written, its items are in memory only."""
+        self._held[id(record)] = record
+
+    def not_written(self) -> list[UrlRecord]:
+        """The listing pages that were read, but are not in the output."""
+        return list(self._held.values())
+
+    def is_written(self, chain: int) -> bool:
+        """True when a chain is finished and everything it gave is in the output."""
+        return chain < self._front
 
     def add(self, chain: int, batch: _Batch) -> None:
         if chain == self._front:
@@ -116,7 +129,9 @@ class _Collector:
         elif self._stream is not None:
             self._stream.write_page(chain, batch.items, visited=batch.visited, next_url=batch.progress.next_url,
                                     index=batch.progress.index, previous_hash=batch.progress.previous_hash,
-                                    failed=batch.failed, problems=problems)
+                                    failed=batch.failed, problems=problems, dropped=batch.dropped)
+        if batch.record is not None:
+            self._held.pop(id(batch.record), None)
 
 
 def _digest(text: str) -> str:
@@ -207,6 +222,10 @@ async def _crawl(
     started = time.monotonic()
     plans: list[RetryChain | None] = []
     unfinished: dict[int, dict[str, str]] = {}  # a retry: failed detail pages it has not got to yet, by chain, and why
+    cut_off: dict[int, dict[str, Any]] = {}  # a retry: the listing page at which the page limit stopped a chain
+    begun: set[int] = set()  # chains that asked for a page
+    collector: _Collector | None = None
+    completed = False
 
     try:
         async with Fetcher(user_agent=recipe.user_agent, request=recipe.request, cache=cache, refresh=refresh,
@@ -221,6 +240,7 @@ async def _crawl(
                 seeds, chains = resume.seeds, resume.chains
                 result.item_count = result.resumed_items = resume.items
                 result.resumed_pages = resume.pages
+                result.dropped = resume.dropped
                 fetcher.log.extend(resume.failed)
                 result.pages.extend(PageResult(record.url, "error", detail=record.detail, kind=record.kind)
                                     for record in resume.failed)
@@ -228,6 +248,7 @@ async def _crawl(
             elif retry is not None:  # no sitemap is read: the pages to fetch are the ones the report names
                 seeds = [plan.url for plan in retry.chains]
                 chains = [ChainProgress(index=plan.index) for plan in retry.chains]
+                visited.update(retry.fetched)
                 if stream is not None:
                     stream.start(_digest(recipe_fingerprint(recipe) + ":retry"), seeds)
             else:
@@ -252,6 +273,8 @@ async def _crawl(
 
             async def follow_chain(number: int, start_url: str, progress: ChainProgress,
                                    plan: RetryChain | None) -> None:
+                begun.add(number)
+
                 def stop(url: str, outcome: str, reason: str, *, label: str | None = None,
                          logged_as: str = "", failed: UrlRecord | None = None) -> None:
                     if number in unfinished:
@@ -268,14 +291,11 @@ async def _crawl(
                 # A listing page that is only read again for its failed detail pages is not part of any chain:
                 # it neither ends one that reaches it, nor is it left out because one already did.
                 apart = plan is not None and plan.detail_links is not None
-                if plan is not None:  # a retry: the page that failed, wherever it stood in its chain
-                    url, start_url = plan.url, plan.start_url
-                elif progress.index:  # resumed: carry on after the last page that was written
-                    url = progress.next_url
-                elif pagination.template:
-                    url = pagination.template_url(start_url, 0)
-                else:
-                    url = normalize_url(start_url)
+                url = _first_page(recipe, start_url, progress, plan)
+                counted_from = _counted_from(recipe, start_url, plan)
+                asked_as = plan.requested if plan is not None else None  # of the first page only
+                if plan is not None:
+                    start_url = plan.start_url
                 previous_hash = progress.previous_hash
                 for index in range(progress.index, pagination.max_pages):
                     if url is None or (url in visited and not apart):
@@ -283,13 +303,16 @@ async def _crawl(
                     if not apart:
                         visited.add(url)
                     if host_of(url) not in recipe.allowed_hosts:
-                        stop(url, "skipped", "host not in allowed_hosts")
+                        stop(url, "skipped", HOST_NOT_ALLOWED)
                         break
                     try:
-                        page = await fetcher.fetch(url)
+                        page = await fetcher.fetch(url, asked_as=asked_as, start_url=counted_from)
                     except PageLimitReached as exc:
                         if number in unfinished:
                             unfinished[number] = dict.fromkeys(unfinished[number], f"the listing page: {exc.reason}")
+                        elif plan is not None:
+                            cut_off[number] = {"url": url, "requested": asked_as, "start_url": counted_from,
+                                               "reason": exc.reason}
                         # No entry per URL: thousands of start URLs may end here, and the limit is there to
                         # keep the bookkeeping small. Fetcher.left_out counts them.
                         break
@@ -313,6 +336,9 @@ async def _crawl(
                              logged_as=page.url)
                         break
                     previous_hash = text_hash
+                    asked_as = None
+                    if page.record is not None and not apart:
+                        collector.expect(page.record)
 
                     soup = parse_html(page.text)
                     rows, dropped = extract_rows(soup, recipe, page.url)
@@ -321,7 +347,8 @@ async def _crawl(
                         unfinished[number] = dict.fromkeys(unfinished[number], "no item on the listing page links to it")
                     matched = len(rows) + dropped
                     batch = _Batch(pages=[PageResult(page.url, "ok", items=len(rows), from_cache=page.from_cache)],
-                                   dropped=dropped, visited=tuple(dict.fromkeys((url, page.url))))
+                                   dropped=dropped, visited=tuple(dict.fromkeys((url, page.url))),
+                                   record=page.record)
                     if page.record is not None:
                         page.record.items = len(rows)
                     source = "cache" if page.from_cache else str(page.status)
@@ -363,16 +390,80 @@ async def _crawl(
             await asyncio.gather(*(run_chain(number, url, progress, plan)
                                    for number, (url, progress, plan) in enumerate(zip(seeds, chains, plans))
                                    if not progress.done))
+            completed = True
             result.pages_left_out = fetcher.left_out
             if fetcher.left_out:
                 say(f"  limit    request.max_total_pages ({fetcher.max_pages}) reached; "
                     f"{fetcher.left_out} URL(s) were not fetched")
     finally:
-        if result.retry is not None:
-            result.retry["unfinished"] = [
-                {"page_url": chain.url, "url": link, "reason": reason} for number, chain in enumerate(plans)
-                if chain is not None for link, reason in unfinished.get(number, {}).items()]
+        if not completed and collector is not None:
+            _note_interruption(recipe, result, collector, begun, unfinished,
+                               list(enumerate(zip(seeds, chains, plans))))
+        if retry is not None and result.retry is not None:
+            _note_rest(result.retry, result.urls, retry, unfinished, cut_off, completed)
         result.duration = time.monotonic() - started
+
+
+def _first_page(recipe: Recipe, start_url: str, progress: ChainProgress, plan: RetryChain | None) -> str | None:
+    """Where a chain begins, or goes on after an interruption."""
+    if plan is not None:  # a retry: the page that failed, wherever it stood in its chain
+        return plan.url
+    if progress.index:  # resumed: carry on after the last page that was written
+        return progress.next_url
+    if recipe.pagination.template:
+        return recipe.pagination.template_url(start_url, 0)
+    return normalize_url(start_url)
+
+
+def _counted_from(recipe: Recipe, start_url: str, plan: RetryChain | None) -> str | None:
+    """The start URL to log with the pages of a URL template, so that a retry finds their place again."""
+    if not recipe.pagination.template or (plan is not None and plan.detail_links is not None):
+        return None
+    if plan is None:
+        return start_url
+    return plan.start_url if plan.follow or plan.start_url != plan.url else None
+
+
+def _note_interruption(recipe: Recipe, result: CrawlResult, collector: _Collector, begun: set[int],
+                       unfinished: dict[int, dict[str, str]],
+                       chains: list[tuple[int, tuple[str, ChainProgress, RetryChain | None]]]) -> None:
+    """Make the log say which listing pages an interrupted run owes.
+
+    The part file ends where the first unfinished chain stands. Pages that
+    chains behind it have read are lost with the run, so they count as not
+    fetched, and so do the first pages of chains that had not begun.
+    """
+    for record in collector.not_written():
+        record.outcome, record.detail = "skipped", NOT_WRITTEN
+    waiting: dict[str, list[UrlRecord]] = {}
+    for record in result.urls:
+        if record.kind == "page" and record.outcome == "skipped" and record.detail == NOT_REACHED:
+            waiting.setdefault(record.requested or record.url, []).append(record)
+    for number, (start_url, progress, plan) in chains:
+        if progress.done or collector.is_written(number):
+            continue
+        if plan is not None and plan.detail_links is not None:
+            unfinished[number] = dict.fromkeys(sorted(plan.detail_links), NOT_REACHED)
+            if waiting.get(plan.url) and result.retry is not None:  # in the log, but not a page to go on from
+                result.retry["listing_errors"].append(waiting[plan.url].pop().url)
+        elif number not in begun:
+            url = _first_page(recipe, start_url, progress, plan)
+            if url is not None:
+                result.urls.append(UrlRecord(url, outcome="skipped", detail=NOT_REACHED,
+                                             requested=plan.requested if plan is not None else None,
+                                             start_url=_counted_from(recipe, start_url, plan)))
+
+
+def _note_rest(summary: dict[str, Any], urls: list[UrlRecord], retry: RetryPlan, unfinished: dict[int, dict[str, str]],
+               cut_off: dict[int, dict[str, Any]], completed: bool) -> None:
+    """Fill in what a retry run leaves for the next one."""
+    summary["unfinished"] = [{"page_url": chain.url, "url": link, "reason": reason}
+                             for number, chain in enumerate(retry.chains)
+                             for link, reason in unfinished.get(number, {}).items()]
+    summary["unfinished_pages"] = [cut_off[number] for number in sorted(cut_off)]
+    failed = sum(1 for record in urls if record.kind == "page" and record.outcome == "error")
+    if not completed or cut_off or failed > len(summary["listing_errors"]):  # only then is there a chain to end
+        summary["already_fetched"] = sorted(retry.fetched)
 
 
 def _link_of(row: Row) -> str | None:
@@ -449,16 +540,17 @@ def run_recipe(
 
     ``output`` is a file to write instead of ``output.path``, in the format
     of the recipe; an existing file is replaced. Without it a
-    retry run never replaces a file: when ``output.path`` exists, it writes to
-    the next free name beside it (``items.retry.csv``, ``items.retry2.csv``,
-    ...). ``CrawlResult.output_path`` is the file that was written.
+    retry run never replaces a file: when ``output.path`` exists, or the part
+    file of an interrupted run is there, it writes to the next free name beside
+    it (``items.retry.csv``, ``items.retry2.csv``, ...).
+    ``CrawlResult.output_path`` is the file that was written.
     """
     say = report or (lambda line: None)
     if resume and (retry is not None or items_out is not None):
         raise ScrapekitError("resume cannot be combined with " + ("retry" if retry is not None else "items_out")
                              + ": a retry run and a run that writes to a stream start from the beginning")
     path = Path(recipe.output.path if output is None else output)
-    if retry is not None and output is None and path.is_file():
+    if retry is not None and output is None and (path.is_file() or part_path_for(path).is_file()):
         path = Path(retry_output_path(path))
     if items_out is None:
         _check_writable(path)
@@ -497,8 +589,8 @@ def run_recipe(
                     say(f"  note     {len(point.failed)} page(s) that failed before the interruption are not fetched "
                         "again now; they are in the report, for --retry-failed")
         elif stream.has_leftovers():
-            say(f"  note     starting over; {stream.part_path} from an interrupted run is replaced "
-                "(use --resume to continue it)")
+            say(f"  note     starting over; {stream.part_path} from an interrupted run is replaced"
+                + (" (use --resume to continue it)" if retry is None else ""))
         if point is None:
             stream.check_writable()
     except OSError as exc:

@@ -165,7 +165,8 @@ def parse_rules(text: str) -> RobotsRules:
                 for group in current:
                     group.rules.append((_canonical(value), key == "allow"))
         elif key == "crawl-delay":
-            naming_agents = False
+            # Not one of the records RFC 9309 defines, and those "MUST NOT interfere" with the ones it does (section
+            # 2.2.4). So a delay between two User-agent lines does not end the group: only a rule does.
             try:
                 delay = float(value)
             except ValueError:
