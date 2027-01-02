@@ -243,6 +243,29 @@ def test_a_resumed_run_still_knows_which_detail_pages_failed(site: Site, make_re
     assert plan_retry(second, recipe).chains == plan_retry(whole, recipe).chains != []
 
 
+@pytest.mark.parametrize("first_page", [book("One"), "<p>nothing yet</p>"])
+def test_a_resumed_run_that_has_only_the_end_left_is_a_success(site: Site, make_recipe: MakeRecipe, tmp_path: Path,
+                                                               first_page: str) -> None:
+    # The page after the first one is not for robots, so neither run reads a second one.
+    urls = [site.page("/a", first_page + '<a class="next" href="/private/b">next</a>')]
+    whole = make_recipe(urls, cache={"enabled": False}, output={"path": str(tmp_path / "whole.csv")})
+    assert run_recipe(whole).ok
+    recipe = make_recipe(urls, cache={"enabled": False}, output={"path": str(tmp_path / "items.csv")})
+    _, second, _ = resumed_run(recipe, tmp_path, "/private/b")
+    assert (second["status"], second["exit_code"], second["totals"]["error"]) == ("complete", 0, 0)
+    assert second["output"]["path"] == str(tmp_path / "items.csv")
+    assert (tmp_path / "items.csv").read_bytes() == (tmp_path / "whole.csv").read_bytes()
+
+
+def test_a_resumed_run_that_never_got_a_page_is_not_a_success(site: Site, make_recipe: MakeRecipe,
+                                                              tmp_path: Path) -> None:
+    urls = [site.url("/private/a"), site.url("/private/b")]
+    recipe = make_recipe(urls, cache={"enabled": False}, request={"concurrency": 1},
+                         output={"path": str(tmp_path / "items.csv")})
+    _, second, _ = resumed_run(recipe, tmp_path, "/private/b")
+    assert second["exit_code"] == 1 and not (tmp_path / "items.csv").exists()
+
+
 def test_a_failure_survives_two_interruptions_and_a_failed_sitemap_one(site: Site, make_recipe: MakeRecipe,
                                                                        tmp_path: Path) -> None:
     site.robots_override = (200, f"User-agent: *\nSitemap: {site.url('/broken-sitemap.xml')}\n")

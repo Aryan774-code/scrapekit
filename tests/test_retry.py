@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -70,7 +71,7 @@ def test_a_failed_listing_page_is_fetched_again_and_its_chain_goes_on(site: Site
         "PL-005", "PL-006", "PL-007", "PL-008", "PL-009", "PL-011", "PL-012"]
     assert len(jsonl(tmp_path / "out" / "items.jsonl")) == 4  # the output of the first run is as it was
     assert retried["retry"] == {"report": str(report_path), "pages": 1, "detail_pages": 0,
-                                "sitemaps_not_retried": 0, "unusable": 0}
+                                "sitemaps_not_retried": 0, "unusable": 0, "unfinished": [], "listing_errors": []}
     assert report["retry"] is None
 
 
@@ -245,6 +246,142 @@ def test_a_retry_stops_at_max_pages_per_chain(site: Site, make_recipe: MakeRecip
     assert site.paths() == ["/index.html", "/page-2.html"]
 
 
+# -- detail pages a retry does not get to --------------------------------------------------------
+
+
+@pytest.fixture
+def one_lost_detail(site: Site, make_recipe: MakeRecipe, tmp_path: Path) -> tuple[Recipe, Path]:
+    """A list of three pages with two items each. The detail page of the second item failed; the site is well again."""
+    for page in (1, 2, 3):
+        link = f'<a class="next" href="/list{page + 1}">next</a>' if page < 3 else ""
+        site.page(f"/list{page}", book(f"{page}a", f"/d{page}a") + book(f"{page}b", f"/d{page}b") + link)
+        for letter in "ab":
+            site.page(f"/d{page}{letter}", f"<article class='book-detail'><p class='blurb'>{page}{letter}</p></article>")
+    recipe = jsonl_recipe(make_recipe, tmp_path, [site.url("/list1")], cache={"enabled": False}, detail=DETAIL,
+                          items={"fields": {"title": "h2 a"}})
+    working = site.routes["/d1b"]
+    site.routes["/d1b"] = SERVER_ERROR
+    report_path, report = first_run(recipe, tmp_path)
+    assert (report["totals"]["items"], report["totals"]["error"]) == (6, 1)
+    site.routes["/d1b"] = working
+    site.hits.clear()
+    return recipe, report_path
+
+
+def retried_again(site: Site, recipe: Recipe, tmp_path: Path) -> tuple[Any, dict[str, Any], list[dict[str, Any]]]:
+    """Retry from the report of the retry before this one: the result, the report and the items."""
+    earlier = tmp_path / "earlier.report.json"
+    (tmp_path / "retry.report.json").replace(earlier)
+    site.hits.clear()
+    result, report = retry_run(recipe, earlier, tmp_path)
+    return result, report, jsonl(result.output_path)
+
+
+def test_a_retry_of_a_retry_still_only_fetches_the_failed_detail_page(
+        site: Site, one_lost_detail: tuple[Recipe, Path], tmp_path: Path) -> None:
+    recipe, report_path = one_lost_detail
+    working = site.routes["/list1"]
+    site.routes["/list1"] = SERVER_ERROR
+    result, report = retry_run(recipe, report_path, tmp_path)
+    assert not result.ok and report["exit_code"] == 1
+    assert [(entry["page_url"], entry["url"]) for entry in report["retry"]["unfinished"]] == [
+        (site.url("/list1"), site.url("/d1b"))]
+    assert report["retry"]["listing_errors"] == [site.url("/list1")]
+
+    _, again = retry_run(recipe, tmp_path / "retry.report.json", tmp_path)  # it fails once more: nothing is lost
+    assert again["retry"]["unfinished"] == report["retry"]["unfinished"]
+
+    site.routes["/list1"] = working
+    result, report, items = retried_again(site, recipe, tmp_path)
+    assert site.paths() == ["/list1", "/d1b"]
+    assert items == [{**items[0], "title": "1b", "blurb": "1b"}]
+    assert result.ok and report["exit_code"] == 0 and report["retry"]["unfinished"] == []
+
+
+def test_a_listing_page_that_failed_on_its_own_account_is_still_followed(
+        site: Site, one_lost_detail: tuple[Recipe, Path]) -> None:
+    recipe, _ = one_lost_detail
+    page, link = site.url("/list1"), site.url("/d1b")
+    left = {"unfinished": [{"page_url": page, "url": link, "reason": ""}], "listing_errors": [page]}
+    both = plan_retry(report_naming(recipe, page, page, retry=left), recipe)
+    assert both.chains == [RetryChain(page, page),
+                           RetryChain(page, page, follow=False, detail_links=frozenset({link}))]
+    assert plan_retry(report_naming(recipe, page, retry=left), recipe).chains == both.chains[1:]
+
+
+def test_a_detail_page_whose_item_has_left_the_listing_is_not_forgotten(
+        site: Site, one_lost_detail: tuple[Recipe, Path], tmp_path: Path) -> None:
+    recipe, report_path = one_lost_detail
+    before = site.routes["/list1"]
+    site.page("/list1", book("new", "/d1a"))
+    result, report = retry_run(recipe, report_path, tmp_path)
+    assert site.paths() == ["/list1"] and jsonl(result.output_path) == []
+    assert not result.ok and report["exit_code"] == 1
+    assert report["retry"]["unfinished"] == [{"page_url": site.url("/list1"), "url": site.url("/d1b"),
+                                              "reason": "no item on the listing page links to it"}]
+    site.routes["/list1"] = before  # the item is back
+    result, report, items = retried_again(site, recipe, tmp_path)
+    assert result.ok and [item["title"] for item in items] == ["1b"]
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_a_detail_page_behind_the_page_limit_is_not_forgotten(
+        site: Site, one_lost_detail: tuple[Recipe, Path], tmp_path: Path, limit: int) -> None:
+    recipe, report_path = one_lost_detail
+    other = site.url("/list3")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["detail_problems"].append({"page_url": other, "url": site.url("/d3a"), "outcome": "error"})
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    limited = replace(recipe, request=replace(recipe.request, max_total_pages=limit, concurrency=1))
+    result, report = retry_run(limited, report_path, tmp_path)
+    left = {entry["url"] for entry in report["retry"]["unfinished"]}
+    assert len(site.paths()) == limit and not result.ok and left
+    assert all("request.max_total_pages" in entry["reason"] for entry in report["retry"]["unfinished"])
+    done = {problem for problem in (site.url("/d1b"), site.url("/d3a")) if problem not in left}
+    result, _, items = retried_again(site, recipe, tmp_path)
+    assert result.ok and len(items) == 2 - len(done)
+
+
+def test_the_command_says_which_detail_pages_it_did_not_get(site: Site, tmp_path: Path,
+                                                            monkeypatch: pytest.MonkeyPatch,
+                                                            capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("shop.yml").write_text(RECIPE.format(base=site.base_url)
+                                + "detail: {link: h2 a, fields: {blurb: .blurb}}\n", encoding="utf-8")
+    Path("first.json").write_text(json.dumps({"schema_version": 1, "recipe": "shop", "urls": [], "detail_problems": [
+        {"page_url": site.url("/index.html"), "url": site.url("/books/gone.html"), "outcome": "error"}]}),
+        encoding="utf-8")
+    assert main(["run", "shop.yml", "--retry-failed", "first.json", "-q"]) == 1
+    out = capsys.readouterr().out
+    assert "1 failed detail page(s) could not be fetched again" in out
+    assert "1: no item on the listing page links to it" in out
+
+
+@pytest.mark.parametrize("retry", [
+    None, {}, {"report": "first.json", "pages": 0, "detail_pages": 1, "sitemaps_not_retried": 0, "unusable": 0}])
+def test_reports_of_earlier_versions_can_be_used(site: Site, make_recipe: MakeRecipe, retry: Any) -> None:
+    recipe = make_recipe([site.url("/index.html")], detail=DETAIL)
+    page, link = site.url("/page-2.html"), site.url("/books/pl-001.html")
+    problem = {"item_index": 0, "page_url": site.url("/index.html"), "url": link, "reason": "", "outcome": "error"}
+    plan = plan_retry(report_naming(recipe, page, detail_problems=[problem], retry=retry), recipe)
+    assert [chain.url for chain in plan.chains] == [page, site.url("/index.html")]
+
+
+@pytest.mark.parametrize("retry", [
+    "x", [1], {"unfinished": 5}, {"unfinished": ["x"]}, {"listing_errors": "x"}, {"listing_errors": [{}]}])
+def test_a_damaged_retry_object_is_not_a_report(site: Site, make_recipe: MakeRecipe, retry: Any) -> None:
+    recipe = make_recipe([site.url("/index.html")], detail=DETAIL)
+    with pytest.raises(ScrapekitError, match="not a scrapekit run report"):
+        plan_retry(report_naming(recipe, retry=retry), recipe)
+
+
+def test_an_unfinished_detail_page_on_another_host_is_refused(site: Site, make_recipe: MakeRecipe) -> None:
+    recipe = make_recipe([site.url("/index.html")], detail=DETAIL)
+    left = {"unfinished": [{"page_url": site.url("/index.html"), "url": "http://example.com/x"}]}
+    with pytest.raises(ScrapekitError, match="outside the recipe's allowed_hosts"):
+        plan_retry(report_naming(recipe, retry=left), recipe)
+
+
 # -- a report is input -------------------------------------------------------------------------
 
 
@@ -384,6 +521,38 @@ def test_the_command_line_retries_into_a_file_of_its_own(site: Site, tmp_path: P
     assert site.hits == [] and not Path("out/third.jsonl").exists()
 
 
+@pytest.mark.parametrize(("output", "option", "written", "retried"), [
+    ("", ["-f", "jsonl"], "out/shop.jsonl", "out/shop.retry.jsonl"),
+    ("{format: jsonl}", ["-f", "csv"], "out/shop.csv", "out/shop.retry.csv"),
+    ("", [], "out/shop.csv", "out/shop.retry.csv"),
+    ("{path: out/mine.csv}", ["-f", "jsonl"], "out/mine.csv", "out/mine.retry.csv"),  # named in the recipe: as it is
+    ("", ["-f", "jsonl", "-o", "out/mine.txt"], "out/mine.txt", "out/mine.txt"),
+])
+def test_the_default_output_is_named_after_the_format(site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                      output: str, option: list[str], written: str,
+                                                      retried: str) -> None:
+    monkeypatch.chdir(tmp_path)
+    recipe = RECIPE.format(base=site.base_url).replace("output: {path: out/shop.jsonl}", f"output: {output}")
+    Path("shop.yml").write_text(recipe, encoding="utf-8")
+    Path("out").mkdir()
+    earlier = {path: Path("out", path) for path in ("shop.csv", "shop.jsonl", "mine.csv", "mine.txt")}
+    for path in earlier.values():
+        path.write_text("earlier\n", encoding="utf-8")
+    site.routes["/page-3.html"] = SERVER_ERROR
+    assert main(["run", "shop.yml", "--report", "first.json", "-q", *option]) == 1
+    report = json.loads(Path("first.json").read_text(encoding="utf-8"))
+    assert report["output"]["path"].replace("\\", "/") == written
+    assert [path.as_posix() for path in earlier.values()
+            if path.read_text(encoding="utf-8") != "earlier\n"] == [written]
+    assert main(["run", "shop.yml", "--retry-failed", "first.json", "--report", "second.json", "-q", *option]) == 1
+    report = json.loads(Path("second.json").read_text(encoding="utf-8"))
+    assert report["output"]["path"] is None
+    del site.routes["/page-3.html"]
+    assert main(["run", "shop.yml", "--retry-failed", "first.json", "--report", "second.json", "-q", *option]) == 0
+    report = json.loads(Path("second.json").read_text(encoding="utf-8"))
+    assert report["output"]["path"].replace("\\", "/") == retried
+
+
 def test_a_second_retry_keeps_the_items_of_the_first(site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                      capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.chdir(tmp_path)
@@ -463,7 +632,8 @@ def test_what_a_retry_cannot_make_up_for_is_counted_and_said(site: Site, tmp_pat
     assert "1 failed entry has no usable address and cannot be retried" in captured.err
     assert site.paths() == ["/page-3.html"]
     assert json.loads(Path("retry.json").read_text(encoding="utf-8"))["retry"] == {
-        "report": "report.json", "pages": 1, "detail_pages": 0, "sitemaps_not_retried": 1, "unusable": 1}
+        "report": "report.json", "pages": 1, "detail_pages": 0, "sitemaps_not_retried": 1, "unusable": 1,
+        "unfinished": [], "listing_errors": []}
 
 
 def test_a_template_page_that_no_start_url_explains_is_fetched_on_its_own(site: Site, make_recipe: MakeRecipe,

@@ -12,14 +12,16 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
+from bs4 import Tag
 
 from conftest import EXAMPLES
 from scrapekit.cli import main
 from scrapekit.devserver import Routes, serve_directory, static_reply
 from scrapekit.engine import run_recipe
-from scrapekit.extract import extract_items, parse_html
+from scrapekit.extract import extract_items, extract_rows, parse_html
 from scrapekit.ratelimit import HostRateLimiter
 from scrapekit.recipe import load_recipe, parse_recipe
 
@@ -168,6 +170,37 @@ def test_a_field_is_not_taken_from_an_item_nested_inside_the_item() -> None:
                       '<li><b class="name">two</b><b class="price">2</b><i class="tag">b</i></ul>')
     items, _ = extract_items(soup, recipe, "http://127.0.0.1/")
     assert items == [{"name": "one", "price": None, "tags": ["a"]}, {"name": "two", "price": "2", "tags": ["b"]}]
+
+
+def test_items_inside_items_are_not_searched_again_and_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    recipe = parse_recipe({"start_urls": ["http://127.0.0.1/"], "detail": {"link": "a", "fields": {"text": "p"}},
+                           "items": {"selector": "li", "fields": {"name": ".name", "price": ".price"}}})
+    soup = parse_html("<ul>" + "".join(f'<li><b class="name">{n}</b><a href="/{n}">x</a>' for n in range(150)) + "</ul>")
+    searches: list[str] = []
+    select = Tag.select
+
+    def counted(self: Tag, selector: str, *args: Any, **kwargs: Any) -> Any:
+        searches.append(selector)
+        return select(self, selector, *args, **kwargs)
+
+    monkeypatch.setattr(Tag, "select", counted)
+    rows, _ = extract_rows(soup, recipe, "http://127.0.0.1/")
+    assert [(row.item["name"], row.link) for row in rows] == [(str(n), f"http://127.0.0.1/{n}") for n in range(150)]
+    assert len(searches) < 10  # with one search per item and field there would be 450
+
+
+def test_comments_inside_comments_keep_their_own_fields() -> None:
+    recipe = parse_recipe({"start_urls": ["http://127.0.0.1/"], "detail": {"link": "a", "fields": {"text": "p"}},
+                           "items": {"selector": ".c", "fields": {
+                               "by": "b", "tags": {"selector": "i", "many": True},
+                               "direct": {"selector": ":scope > i", "many": True}, "inner": ".c"}}})
+    soup = parse_html('<div class="c"><div class="c"><b>two</b><i>t2</i><div class="c"><a href="/3">3</a></div></div>'
+                      '<b>one</b><p><i>t1</i></p><i>t0</i><a href="/1">1</a></div><div class="c"><b>four</b></div>')
+    rows, _ = extract_rows(soup, recipe, "http://127.0.0.1/")
+    base = "http://127.0.0.1"
+    assert [(row.item["by"], row.item["tags"], row.item["direct"], row.item["inner"], row.link) for row in rows] == [
+        ("one", ["t1", "t0"], ["t0"], None, f"{base}/1"), ("two", ["t2"], ["t2"], None, None),
+        (None, [], [], None, f"{base}/3"), ("four", [], [], None, None)]
 
 
 # -- routes ---------------------------------------------------------------------------------
